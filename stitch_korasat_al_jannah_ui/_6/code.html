@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+
+<html class="light" dir="rtl" lang="ar"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>الملف الشخصي</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=Noto+Serif:wght@500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<style>
+        .material-symbols-outlined {
+            font-family: 'Material Symbols Outlined';
+            font-weight: normal;
+            font-style: normal;
+            font-size: 24px;
+            line-height: 1;
+            letter-spacing: normal;
+            text-transform: none;
+            display: inline-block;
+            white-space: nowrap;
+            word-wrap: normal;
+            direction: ltr;
+            -webkit-font-feature-settings: 'liga';
+            -webkit-font-smoothing: antialiased;
+        }
+    </style>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "surface-container-low": "#f5f3ef",
+                        "on-error-container": "#93000a",
+                        "on-tertiary-fixed-variant": "#294e3f",
+                        "tertiary-container": "#0e3427",
+                        "secondary-fixed": "#ffe085",
+                        "primary": "#001e15",
+                        "primary-container": "#003527",
+                        "on-secondary": "#ffffff",
+                        "on-primary": "#ffffff",
+                        "on-primary-fixed-variant": "#204f3f",
+                        "secondary-fixed-dim": "#e3c466",
+                        "error-container": "#ffdad6",
+                        "on-secondary-fixed-variant": "#574500",
+                        "inverse-on-surface": "#f2f0ed",
+                        "on-tertiary-container": "#779d8c",
+                        "surface-variant": "#e4e2de",
+                        "background": "#fbf9f5",
+                        "secondary-container": "#fddd7c",
+                        "outline": "#717974",
+                        "surface": "#fbf9f5",
+                        "surface-tint": "#396756",
+                        "surface-container": "#efeeea",
+                        "on-secondary-container": "#776005",
+                        "surface-container-lowest": "#ffffff",
+                        "on-primary-fixed": "#002117",
+                        "on-background": "#1b1c1a",
+                        "inverse-primary": "#a0d1bc",
+                        "on-surface-variant": "#404944",
+                        "inverse-surface": "#30312e",
+                        "error": "#ba1a1a",
+                        "outline-variant": "#c0c8c3",
+                        "secondary": "#735c00",
+                        "on-tertiary": "#ffffff",
+                        "tertiary": "#001e14",
+                        "surface-bright": "#fbf9f5",
+                        "surface-container-high": "#eae8e4",
+                        "on-secondary-fixed": "#231b00",
+                        "tertiary-fixed": "#c3ecd8",
+                        "primary-fixed-dim": "#a0d1bc",
+                        "on-error": "#ffffff",
+                        "on-tertiary-fixed": "#002116",
+                        "on-surface": "#1b1c1a",
+                        "primary-fixed": "#bcedd8",
+                        "tertiary-fixed-dim": "#a8cfbc",
+                        "on-primary-container": "#709f8c",
+                        "surface-dim": "#dbdad6",
+                        "surface-container-highest": "#e4e2de"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "1rem",
+                        "lg": "2rem",
+                        "xl": "3rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "stack-md": "16px",
+                        "stack-lg": "32px",
+                        "gutter": "16px",
+                        "unit": "8px",
+                        "margin": "24px",
+                        "stack-sm": "8px"
+                    },
+                    "fontFamily": {
+                        "label-lg": ["IBM Plex Sans"],
+                        "body-md": ["IBM Plex Sans"],
+                        "body-lg": ["IBM Plex Sans"],
+                        "headline-md": ["Noto Serif"],
+                        "display-lg": ["Noto Serif"],
+                        "headline-lg": ["Noto Serif"],
+                        "label-sm": ["IBM Plex Sans"]
+                    },
+                    "fontSize": {
+                        "label-lg": ["14px", { "lineHeight": "20px", "letterSpacing": "0.05em", "fontWeight": "500" }],
+                        "body-md": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+                        "body-lg": ["18px", { "lineHeight": "28px", "fontWeight": "400" }],
+                        "headline-md": ["22px", { "lineHeight": "28px", "fontWeight": "500" }],
+                        "display-lg": ["40px", { "lineHeight": "48px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+                        "headline-lg": ["28px", { "lineHeight": "36px", "fontWeight": "600" }],
+                        "label-sm": ["12px", { "lineHeight": "16px", "fontWeight": "600" }]
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-background text-on-background min-h-screen font-body-md pb-[100px]">
+<!-- TopAppBar -->
+<header class="fixed top-0 left-0 right-0 z-40 bg-white/80 dark:bg-primary/80 backdrop-blur-md shadow-sm border-b border-white/40 flex flex-row-reverse justify-between items-center w-full px-margin py-unit h-16">
+<button class="text-primary dark:text-primary-fixed hover:bg-surface-container-high/50 transition-colors p-2 rounded-full">
+<span class="material-symbols-outlined" data-icon="menu">menu</span>
+</button>
+<h1 class="font-headline-md text-headline-md text-primary dark:text-primary-fixed">كراسة الجنة</h1>
+<div class="w-10"></div> <!-- Spacer -->
+</header>
+<main class="pt-[100px] px-margin max-w-2xl mx-auto space-y-stack-lg">
+<!-- Page Title -->
+<div class="text-center">
+<h2 class="font-display-lg text-display-lg text-primary">الملف الشخصي</h2>
+</div>
+<!-- Profile Glass Card -->
+<section class="bg-white/80 backdrop-blur-[20px] rounded-xl border border-white/40 shadow-[0_20px_40px_rgba(0,53,39,0.05)] p-margin flex flex-col items-center space-y-stack-md">
+<div class="relative">
+<img alt="User Profile" class="w-24 h-24 rounded-full object-cover border-4 border-secondary/20 shadow-md" data-alt="A close-up portrait of a serene man looking gently towards the camera. The background is a soft, light-mode minimalist space, slightly out of focus, evoking a sense of tranquility. The lighting is bright and ethereal, casting gentle highlights on his face. The overall aesthetic perfectly matches a premium, spiritual digital environment." src="https://lh3.googleusercontent.com/aida-public/AB6AXuCsyRZikdJjA5H0t0h0zdGZB_Mt4apWWsvU17UikHwh2SlZDxuU_DH8NCYbhv-40EuQZbuG42CVdQSe5upA0k9-H_O85fYVfE9WfxkSUXhqbHVAGW1e8dxM7sTCy6uu_vSbDpkFfTeJboUo3Klu1NyX4Mwi46eM4OxSWWxbXjDXX0B7XL_zoCPxY_XDre9onvV2bMOjYSFA_Lq10ScBtavntTLghEVbpAjvrhEoK_iyKuK25IaPOPPs74lJJQX0wsx7-XhFtUwzVn4"/>
+<div class="absolute -bottom-2 -right-2 bg-secondary text-on-secondary w-8 h-8 rounded-full flex items-center justify-center border-2 border-white">
+<span class="material-symbols-outlined text-[16px]" data-icon="edit">edit</span>
+</div>
+</div>
+<div class="text-center">
+<h3 class="font-headline-lg text-headline-lg text-on-surface">عبد الله محمد</h3>
+<p class="font-body-md text-body-md text-on-surface-variant">عضو منذ ٢٠٢٤</p>
+</div>
+</section>
+<!-- Settings List -->
+<section class="space-y-unit">
+<!-- Item 1: Prayer Notifications -->
+<div class="bg-surface-container-lowest rounded-lg p-stack-md flex items-center justify-between border border-surface-container-low">
+<div class="flex items-center space-x-reverse space-x-stack-sm">
+<div class="w-10 h-10 rounded-full bg-primary-fixed/20 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined" data-icon="notifications_active">notifications_active</span>
+</div>
+<span class="font-body-lg text-body-lg text-on-surface">تنبيهات الصلاة</span>
+</div>
+<!-- Pill Toggle Active -->
+<div class="w-12 h-6 bg-primary rounded-full relative shadow-inner cursor-pointer">
+<div class="absolute top-1 left-1 w-4 h-4 bg-white rounded-full transition-transform"></div>
+</div>
+</div>
+<!-- Item 2: Daily Reminders -->
+<div class="bg-surface-container-lowest rounded-lg p-stack-md flex items-center justify-between border border-surface-container-low">
+<div class="flex items-center space-x-reverse space-x-stack-sm">
+<div class="w-10 h-10 rounded-full bg-primary-fixed/20 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined" data-icon="event_note">event_note</span>
+</div>
+<span class="font-body-lg text-body-lg text-on-surface">تذكيرات يومية</span>
+</div>
+<!-- Pill Toggle Inactive -->
+<div class="w-12 h-6 bg-surface-variant rounded-full relative shadow-inner cursor-pointer">
+<div class="absolute top-1 right-1 w-4 h-4 bg-white rounded-full transition-transform"></div>
+</div>
+</div>
+<!-- Item 3: Dark Mode -->
+<div class="bg-surface-container-lowest rounded-lg p-stack-md flex items-center justify-between border border-surface-container-low">
+<div class="flex items-center space-x-reverse space-x-stack-sm">
+<div class="w-10 h-10 rounded-full bg-primary-fixed/20 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined" data-icon="dark_mode">dark_mode</span>
+</div>
+<span class="font-body-lg text-body-lg text-on-surface">الوضع الليلي</span>
+</div>
+<!-- Pill Toggle Inactive -->
+<div class="w-12 h-6 bg-surface-variant rounded-full relative shadow-inner cursor-pointer">
+<div class="absolute top-1 right-1 w-4 h-4 bg-white rounded-full transition-transform"></div>
+</div>
+</div>
+<!-- Item 4: Language -->
+<div class="bg-surface-container-lowest rounded-lg p-stack-md flex items-center justify-between border border-surface-container-low cursor-pointer">
+<div class="flex items-center space-x-reverse space-x-stack-sm">
+<div class="w-10 h-10 rounded-full bg-primary-fixed/20 flex items-center justify-center text-primary">
+<span class="material-symbols-outlined" data-icon="language">language</span>
+</div>
+<span class="font-body-lg text-body-lg text-on-surface">اللغة</span>
+</div>
+<div class="flex items-center space-x-reverse space-x-unit">
+<span class="font-label-lg text-label-lg text-secondary">العربية</span>
+<span class="material-symbols-outlined text-on-surface-variant" data-icon="chevron_left">chevron_left</span>
+</div>
+</div>
+<!-- Item 5: Data Storage -->
+<div class="bg-surface-container-lowest rounded-lg p-stack-md flex items-center justify-between border border-surface-container-low">
+<div class="flex items-start space-x-reverse space-x-stack-sm w-full">
+<div class="w-10 h-10 rounded-full bg-primary-fixed/20 flex items-center justify-center text-primary shrink-0">
+<span class="material-symbols-outlined" data-icon="database">database</span>
+</div>
+<div class="flex flex-col space-y-1">
+<span class="font-body-lg text-body-lg text-on-surface">تخزين البيانات</span>
+<span class="font-label-sm text-label-sm text-on-surface-variant">يتم تخزين جميع البيانات محليًا على جهازك.</span>
+</div>
+</div>
+</div>
+</section>
+</main>
+<!-- BottomNavBar -->
+<nav class="fixed bottom-4 left-6 right-6 z-50 flex flex-row-reverse justify-around items-center h-16 px-gutter bg-white/80 dark:bg-primary/80 backdrop-blur-[30px] rounded-full border border-white/40 shadow-[0_20px_40px_rgba(0,53,39,0.05)] md:hidden">
+<a class="flex flex-col items-center justify-center text-on-surface-variant/60 dark:text-outline-variant hover:text-secondary/80 transition-all" href="#">
+<span class="material-symbols-outlined" data-icon="dashboard">dashboard</span>
+<span class="font-label-sm text-label-sm mt-1 hidden">الرئيسية</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant/60 dark:text-outline-variant hover:text-secondary/80 transition-all" href="#">
+<span class="material-symbols-outlined" data-icon="checklist">checklist</span>
+<span class="font-label-sm text-label-sm mt-1 hidden">المهام</span>
+</a>
+<a class="flex flex-col items-center justify-center text-on-surface-variant/60 dark:text-outline-variant hover:text-secondary/80 transition-all" href="#">
+<span class="material-symbols-outlined" data-icon="analytics">analytics</span>
+<span class="font-label-sm text-label-sm mt-1 hidden">إحصائيات</span>
+</a>
+<a class="flex flex-col items-center justify-center text-secondary dark:text-secondary-fixed relative after:content-[''] after:w-1.5 after:h-1.5 after:bg-secondary after:rounded-full after:mt-1 scale-90 duration-200 ease-out" href="#">
+<span class="material-symbols-outlined" data-icon="person" data-weight="fill" style="font-variation-settings: 'FILL' 1;">person</span>
+<span class="font-label-sm text-label-sm mt-1 hidden">حسابي</span>
+</a>
+</nav>
+</body></html>

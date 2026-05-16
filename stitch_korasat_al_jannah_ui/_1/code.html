@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+
+<html dir="rtl" lang="ar"><head>
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<title>كراسة الجنة - Onboarding</title>
+<script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<link href="https://fonts.googleapis.com" rel="preconnect"/>
+<link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect"/>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&amp;family=Noto+Serif:wght@500;600&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+<script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "surface-container-low": "#f5f3ef",
+                        "on-error-container": "#93000a",
+                        "on-tertiary-fixed-variant": "#294e3f",
+                        "tertiary-container": "#0e3427",
+                        "secondary-fixed": "#ffe085",
+                        "primary": "#001e15",
+                        "primary-container": "#003527",
+                        "on-secondary": "#ffffff",
+                        "on-primary": "#ffffff",
+                        "on-primary-fixed-variant": "#204f3f",
+                        "secondary-fixed-dim": "#e3c466",
+                        "error-container": "#ffdad6",
+                        "on-secondary-fixed-variant": "#574500",
+                        "inverse-on-surface": "#f2f0ed",
+                        "on-tertiary-container": "#779d8c",
+                        "surface-variant": "#e4e2de",
+                        "background": "#fbf9f5",
+                        "secondary-container": "#fddd7c",
+                        "outline": "#717974",
+                        "surface": "#fbf9f5",
+                        "surface-tint": "#396756",
+                        "surface-container": "#efeeea",
+                        "on-secondary-container": "#776005",
+                        "surface-container-lowest": "#ffffff",
+                        "on-primary-fixed": "#002117",
+                        "on-background": "#1b1c1a",
+                        "inverse-primary": "#a0d1bc",
+                        "on-surface-variant": "#404944",
+                        "inverse-surface": "#30312e",
+                        "error": "#ba1a1a",
+                        "outline-variant": "#c0c8c3",
+                        "secondary": "#735c00",
+                        "on-tertiary": "#ffffff",
+                        "tertiary": "#001e14",
+                        "surface-bright": "#fbf9f5",
+                        "surface-container-high": "#eae8e4",
+                        "on-secondary-fixed": "#231b00",
+                        "tertiary-fixed": "#c3ecd8",
+                        "primary-fixed-dim": "#a0d1bc",
+                        "on-error": "#ffffff",
+                        "on-tertiary-fixed": "#002116",
+                        "on-surface": "#1b1c1a",
+                        "primary-fixed": "#bcedd8",
+                        "tertiary-fixed-dim": "#a8cfbc",
+                        "on-primary-container": "#709f8c",
+                        "surface-dim": "#dbdad6",
+                        "surface-container-highest": "#e4e2de"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "1rem",
+                        "lg": "2rem",
+                        "xl": "3rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "stack-md": "16px",
+                        "stack-lg": "32px",
+                        "gutter": "16px",
+                        "unit": "8px",
+                        "margin": "24px",
+                        "stack-sm": "8px"
+                    },
+                    "fontFamily": {
+                        "label-lg": ["IBM Plex Sans"],
+                        "body-md": ["IBM Plex Sans"],
+                        "body-lg": ["IBM Plex Sans"],
+                        "headline-md": ["Noto Serif"],
+                        "display-lg": ["Noto Serif"],
+                        "headline-lg": ["Noto Serif"],
+                        "label-sm": ["IBM Plex Sans"]
+                    },
+                    "fontSize": {
+                        "label-lg": ["14px", { "lineHeight": "20px", "letterSpacing": "0.05em", "fontWeight": "500" }],
+                        "body-md": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+                        "body-lg": ["18px", { "lineHeight": "28px", "fontWeight": "400" }],
+                        "headline-md": ["22px", { "lineHeight": "28px", "fontWeight": "500" }],
+                        "display-lg": ["40px", { "lineHeight": "48px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+                        "headline-lg": ["28px", { "lineHeight": "36px", "fontWeight": "600" }],
+                        "label-sm": ["12px", { "lineHeight": "16px", "fontWeight": "600" }]
+                    }
+                }
+            }
+        }
+    </script>
+<style>
+        .glass-panel {
+            background-color: rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border: 1px solid rgba(255, 255, 255, 0.4);
+        }
+        
+        .bg-pattern {
+            background-image: radial-gradient(var(--tw-colors-surface-tint) 1px, transparent 1px);
+            background-size: 24px 24px;
+            opacity: 0.05;
+        }
+    </style>
+<style>
+    body {
+      min-height: max(884px, 100dvh);
+    }
+  </style>
+  </head>
+<body class="bg-surface-container-low text-on-surface font-body-md min-h-screen relative overflow-hidden flex flex-col items-center justify-center p-margin">
+<!-- Geometric Watermark Background -->
+<div class="absolute inset-0 z-0 bg-pattern pointer-events-none"></div>
+<!-- Onboarding Container -->
+<div class="relative z-10 w-full max-w-md flex flex-col items-center space-y-stack-lg">
+<!-- Header -->
+<div class="text-center space-y-stack-sm">
+<h1 class="font-display-lg text-display-lg text-primary">أهلاً بك في كراسة الجنة</h1>
+<p class="font-body-md text-body-md text-on-surface-variant">ابدأ رحلتك الروحية في بيئة هادئة ومريحة.</p>
+</div>
+<!-- Glassmorphic Card -->
+<div class="glass-panel w-full rounded-xl p-margin shadow-[0_20px_40px_rgba(0,53,39,0.05)] flex flex-col items-center space-y-stack-lg">
+<!-- Profile Image Upload -->
+<div class="flex flex-col items-center space-y-stack-sm">
+<div class="relative group cursor-pointer">
+<div class="w-32 h-32 rounded-full border-2 border-primary-container border-dashed flex items-center justify-center bg-white/50 overflow-hidden relative">
+<img alt="Profile placeholder" class="w-full h-full object-cover opacity-50 group-hover:opacity-30 transition-opacity" data-alt="A softly lit, minimalist abstract representation of spiritual purity and inner peace. The image features smooth, flowing shapes in gentle sage greens and warm off-whites, creating a tranquil and reflective atmosphere suitable for a premium spiritual app. Light diffuses gently across the surfaces, emphasizing the 'Spiritual Minimalist' aesthetic." src="https://lh3.googleusercontent.com/aida-public/AB6AXuCtwPUseIvHrET0IZQIO5HZP7GSKmim_Bt2iFC_mBCelgnwEGNa6WMtvzOes43Vd82aWXAjGara7rFU3V-Zi8G5KdxU6n2ESHpVWo-9ZPsuZIYh8YINZoF7ESYoMjBVOgBvOAzoXkoznD-9WZAYy69i846O3lZvMUUcwFjvCwNTqDhW_5FT0nm4dFlgUC97oJY9u0khsobGGl3nr-eaVVQdwpSxVhNNza_Gxe_XU7oWOhpt84B6JoFPcgf5RKciLfToQ6J0vMZG0mY"/>
+<div class="absolute inset-0 flex flex-col items-center justify-center text-primary-container pointer-events-none">
+<span class="material-symbols-outlined text-[32px] mb-1">add_a_photo</span>
+</div>
+</div>
+</div>
+<span class="font-label-lg text-label-lg text-primary-container">إضافة صورة شخصية</span>
+</div>
+<!-- Input Field -->
+<div class="w-full">
+<label class="sr-only" for="username">الاسم</label>
+<input class="w-full bg-transparent border-0 border-b border-primary-container/30 focus:border-secondary focus:ring-0 px-0 py-unit font-body-lg text-body-lg text-primary placeholder:text-on-surface-variant/50 transition-colors" id="username" placeholder="الاسم" type="text"/>
+</div>
+<!-- Action Button -->
+<button class="w-full bg-primary-container text-on-primary py-4 rounded-full font-label-lg text-label-lg shadow-sm hover:bg-primary transition-colors flex items-center justify-center gap-2">
+                ابدأ رحلتك
+                <span class="material-symbols-outlined" style="font-variation-settings: 'FILL' 1;">arrow_back</span>
+</button>
+</div>
+</div>
+</body></html>
