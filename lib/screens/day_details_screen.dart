@@ -9,7 +9,11 @@ class DayDetailsScreen extends StatelessWidget {
   final String date;
   final Map<String, dynamic> dayData;
 
-  const DayDetailsScreen({super.key, required this.date, required this.dayData});
+  const DayDetailsScreen({
+    super.key,
+    required this.date,
+    required this.dayData,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -89,8 +93,9 @@ class DayDetailsScreen extends StatelessWidget {
                   ],
                 ),
                 progressColor: Theme.of(context).colorScheme.secondary,
-                backgroundColor:
-                    Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.1),
+                backgroundColor: Theme.of(
+                  context,
+                ).colorScheme.primaryContainer.withValues(alpha: 0.1),
                 circularStrokeCap: CircularStrokeCap.round,
                 animation: true,
                 animationDuration: 800,
@@ -122,28 +127,42 @@ class DayDetailsScreen extends StatelessWidget {
               _SectionCard(
                 title: 'الصلوات',
                 icon: Icons.mosque_outlined,
-                children: prayers.map((p) => _PrayerItem(prayer: p as Map<String, dynamic>)).toList(),
+                children: prayers
+                    .map((p) => _PrayerItem(prayer: p as Map<String, dynamic>))
+                    .toList(),
               ),
               _SectionCard(
                 title: 'السنن الرواتب',
                 icon: Icons.menu_book_outlined,
-                children: sunnahs.map((s) => _CheckItem(item: s as Map<String, dynamic>)).toList(),
+                children: sunnahs
+                    .map((s) => _CheckItem(item: s as Map<String, dynamic>))
+                    .toList(),
               ),
               _SectionCard(
                 title: 'الأذكار',
                 icon: Icons.spa_outlined,
-                children: athkar.map((a) => _CheckItem(item: a as Map<String, dynamic>)).toList(),
+                children: athkar
+                    .map((a) => _CheckItem(item: a as Map<String, dynamic>))
+                    .toList(),
               ),
-              if ((dayData['additionalWorships'] as List<dynamic>? ?? []).isNotEmpty)
+              if ((dayData['additionalWorships'] as List<dynamic>? ?? [])
+                  .isNotEmpty)
                 _SectionCard(
                   title: 'عبادات أخرى',
                   icon: Icons.star_outline,
-                  children: (dayData['additionalWorships'] as List<dynamic>? ?? []).map((w) => _CheckItem(item: w as Map<String, dynamic>)).toList(),
+                  children:
+                      (dayData['additionalWorships'] as List<dynamic>? ?? [])
+                          .map(
+                            (w) => _CheckItem(item: w as Map<String, dynamic>),
+                          )
+                          .toList(),
                 ),
               _SectionCard(
                 title: 'السلوك',
                 icon: Icons.favorite_outline,
-                children: behaviors.map((b) => _BehaviorItem(item: b as Map<String, dynamic>)).toList(),
+                children: behaviors
+                    .map((b) => _BehaviorItem(item: b as Map<String, dynamic>))
+                    .toList(),
               ),
             ],
           ),
@@ -174,7 +193,11 @@ class _CommitmentStat extends StatelessWidget {
         borderRadius: 20,
         child: Column(
           children: [
-            Icon(icon, size: 28, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            Icon(
+              icon,
+              size: 28,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
             const SizedBox(height: 8),
             Text(
               value,
@@ -204,7 +227,11 @@ class _SectionCard extends StatelessWidget {
   final IconData icon;
   final List<Widget> children;
 
-  const _SectionCard({required this.title, required this.icon, required this.children});
+  const _SectionCard({
+    required this.title,
+    required this.icon,
+    required this.children,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -222,13 +249,24 @@ class _SectionCard extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.3),
+                    color: Theme.of(
+                      context,
+                    ).colorScheme.secondaryContainer.withValues(alpha: 0.3),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(icon, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 20),
+                  child: Icon(
+                    icon,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    size: 20,
+                  ),
                 ),
                 const SizedBox(width: 12),
-                Text(title, style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+                Text(
+                  title,
+                  style: textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 16),
@@ -250,7 +288,9 @@ class _PrayerItem extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
     final bool isCompleted = prayer['isCompleted'] == true;
     final int locationIndex = prayer['location'] ?? 0;
-    String locationText = locationIndex == PrayerLocation.mosque.index ? 'في المسجد' : 'في المنزل';
+    String locationText = locationIndex == PrayerLocation.mosque.index
+        ? 'في المسجد'
+        : 'في المنزل';
     if (!isCompleted) locationText = 'لم تصلّ';
 
     return Padding(
@@ -261,19 +301,24 @@ class _PrayerItem extends StatelessWidget {
           Text(prayer['name'] ?? '', style: textTheme.bodyMedium),
           Row(
             children: [
-              Text(locationText, style: textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              Text(
+                locationText,
+                style: textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
               const SizedBox(width: 8),
               Icon(
                 !isCompleted
                     ? Icons.cancel
                     : (locationIndex == PrayerLocation.mosque.index
-                        ? Icons.check_circle
-                        : Icons.error),
+                          ? Icons.check_circle
+                          : Icons.error),
                 color: !isCompleted
                     ? Colors.red[400]
                     : (locationIndex == PrayerLocation.mosque.index
-                        ? Colors.green[400]
-                        : Colors.yellow[700]),
+                          ? Colors.green[400]
+                          : Colors.yellow[700]),
                 size: 20,
               ),
             ],
@@ -325,7 +370,13 @@ class _BehaviorItem extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(item['name'] ?? '', style: textTheme.bodyMedium),
-          Text('${(value * 100).round()}%', style: textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.secondary)),
+          Text(
+            '${(value * 100).round()}%',
+            style: textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: Theme.of(context).colorScheme.secondary,
+            ),
+          ),
         ],
       ),
     );

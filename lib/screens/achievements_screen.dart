@@ -153,11 +153,15 @@ class _BadgesGrid extends StatelessWidget {
                       shape: BoxShape.circle,
                       color: isUnlocked
                           ? Theme.of(context).colorScheme.surfaceContainer
-                          : Theme.of(context).colorScheme.surfaceContainerHighest,
+                          : Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerHighest,
                       boxShadow: isUnlocked
                           ? [
                               BoxShadow(
-                                color: Theme.of(context).colorScheme.secondaryContainer
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .secondaryContainer
                                     .withValues(alpha: 0.4),
                                 blurRadius: 12,
                               ),

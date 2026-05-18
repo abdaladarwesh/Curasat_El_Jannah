@@ -9,20 +9,23 @@ import 'providers/achievement_provider.dart';
 import 'providers/theme_provider.dart';
 import 'theme/app_theme.dart';
 import 'screens/splash_screen.dart';
+import 'services/notification_service.dart';
 
-void main() {
+void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   HijriCalendar.setLocal('ar');
+  await NotificationService.init();
   runApp(
     MultiProvider(
       providers: [
         ChangeNotifierProvider(create: (_) => UserProvider()..loadFromPrefs()),
         ChangeNotifierProvider(
-            create: (_) => ChecklistProvider()..loadFromPrefs()),
+          create: (_) => ChecklistProvider()..loadFromPrefs(),
+        ),
         ChangeNotifierProvider(
-            create: (_) => AchievementProvider()..loadFromPrefs()),
-        ChangeNotifierProvider(
-            create: (_) => ThemeProvider()..loadFromPrefs()),
+          create: (_) => AchievementProvider()..loadFromPrefs(),
+        ),
+        ChangeNotifierProvider(create: (_) => ThemeProvider()..loadFromPrefs()),
       ],
       child: const CurasatApp(),
     ),

@@ -93,8 +93,9 @@ class AchievementProvider extends ChangeNotifier {
     final mapJson = prefs.getString('commitment_map');
     if (mapJson != null) {
       final decoded = jsonDecode(mapJson) as Map<String, dynamic>;
-      _commitmentMap =
-          decoded.map((key, value) => MapEntry(int.parse(key), (value as num).toDouble()));
+      _commitmentMap = decoded.map(
+        (key, value) => MapEntry(int.parse(key), (value as num).toDouble()),
+      );
     } else {
       _generateSampleData();
     }
@@ -115,10 +116,34 @@ class AchievementProvider extends ChangeNotifier {
   void _generateSampleData() {
     _commitmentMap = {};
     final intensities = [
-      0.9, 0.8, 0.7, 0.6, 0.0, 0.0, 0.0,
-      0.9, 0.6, 0.5, 0.7, 1.0, 0.9, 0.8,
-      0.0, 0.5, 0.6, 0.7, 1.0, 0.9, 1.0,
-      0.0, 0.0, 0.0, 0.0, 0.4, 0.3, 0.2,
+      0.9,
+      0.8,
+      0.7,
+      0.6,
+      0.0,
+      0.0,
+      0.0,
+      0.9,
+      0.6,
+      0.5,
+      0.7,
+      1.0,
+      0.9,
+      0.8,
+      0.0,
+      0.5,
+      0.6,
+      0.7,
+      1.0,
+      0.9,
+      1.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.4,
+      0.3,
+      0.2,
     ];
     for (int i = 0; i < intensities.length; i++) {
       _commitmentMap[i] = intensities[i];
@@ -133,7 +158,8 @@ class AchievementProvider extends ChangeNotifier {
     await prefs.setString(
       'commitment_map',
       jsonEncode(
-          _commitmentMap.map((key, value) => MapEntry(key.toString(), value))),
+        _commitmentMap.map((key, value) => MapEntry(key.toString(), value)),
+      ),
     );
     await prefs.setString(
       'achievements_state',
@@ -144,14 +170,10 @@ class AchievementProvider extends ChangeNotifier {
   void incrementStreak() {
     _currentStreak++;
     if (_currentStreak >= 7) {
-      _achievements
-          .firstWhere((a) => a.id == 'streak_7')
-          .isUnlocked = true;
+      _achievements.firstWhere((a) => a.id == 'streak_7').isUnlocked = true;
     }
     if (_currentStreak >= 30) {
-      _achievements
-          .firstWhere((a) => a.id == 'streak_30')
-          .isUnlocked = true;
+      _achievements.firstWhere((a) => a.id == 'streak_30').isUnlocked = true;
     }
     notifyListeners();
     _save();

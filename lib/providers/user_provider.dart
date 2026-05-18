@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:hijri/hijri_calendar.dart';
+import '../services/notification_service.dart';
 
 class UserProvider extends ChangeNotifier {
   String _name = '';
@@ -7,6 +9,7 @@ class UserProvider extends ChangeNotifier {
   bool _isSetupComplete = false;
   bool _prayerNotifications = true;
   bool _dailyReminders = false;
+  bool _hourlyReminders = false;
   bool _nightMode = false;
   String _language = 'العربية';
   String _memberSince = '';
@@ -16,9 +19,28 @@ class UserProvider extends ChangeNotifier {
   bool get isSetupComplete => _isSetupComplete;
   bool get prayerNotifications => _prayerNotifications;
   bool get dailyReminders => _dailyReminders;
+  bool get hourlyReminders => _hourlyReminders;
   bool get nightMode => _nightMode;
   String get language => _language;
   String get memberSince => _memberSince;
+
+  String get memberSinceHijri {
+    if (_memberSince.isEmpty) {
+      return '';
+    }
+    try {
+      DateTime dt;
+      if (_memberSince.length == 4) {
+        dt = DateTime(int.parse(_memberSince), 1, 1);
+      } else {
+        dt = DateTime.parse(_memberSince);
+      }
+      final hijriDate = HijriCalendar.fromDate(dt);
+      return hijriDate.toFormat("dd MMMM yyyy");
+    } catch (_) {
+      return '';
+    }
+  }
 
   Future<void> loadFromPrefs() async {
     final prefs = await SharedPreferences.getInstance();
@@ -27,9 +49,23 @@ class UserProvider extends ChangeNotifier {
     _isSetupComplete = prefs.getBool('is_setup_complete') ?? false;
     _prayerNotifications = prefs.getBool('prayer_notifications') ?? true;
     _dailyReminders = prefs.getBool('daily_reminders') ?? false;
+    _hourlyReminders = prefs.getBool('hourly_reminders') ?? false;
     _nightMode = prefs.getBool('night_mode') ?? false;
     _language = prefs.getString('language') ?? 'العربية';
-    _memberSince = prefs.getString('member_since') ?? '';
+    _memberSince =
+        prefs.getString('install_date') ??
+        prefs.getString('member_since') ??
+        '';
+    if (_isSetupComplete && _memberSince.isEmpty) {
+      _memberSince = DateTime.now().toIso8601String();
+      await prefs.setString('member_since', _memberSince);
+    }
+
+    // Reschedule/verify reminder on startup if enabled
+    if (_hourlyReminders) {
+      NotificationService.scheduleHourlyReminder();
+    }
+
     notifyListeners();
   }
 
@@ -50,11 +86,12 @@ class UserProvider extends ChangeNotifier {
   Future<void> completeSetup(String name) async {
     _name = name;
     _isSetupComplete = true;
-    _memberSince = DateTime.now().year.toString();
+    _memberSince = DateTime.now().toIso8601String();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('user_name', name);
     await prefs.setBool('is_setup_complete', true);
     await prefs.setString('member_since', _memberSince);
+    await prefs.setString('install_date', _memberSince.split('T')[0]);
     notifyListeners();
   }
 
@@ -69,6 +106,26 @@ class UserProvider extends ChangeNotifier {
     _dailyReminders = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('daily_reminders', value);
+    notifyListeners();
+  }
+
+  Future<void> setHourlyReminders(bool value) async {
+    _hourlyReminders = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('hourly_reminders', value);
+
+    if (value) {
+      final granted = await NotificationService.requestPermissions();
+      if (granted) {
+        await NotificationService.scheduleHourlyReminder();
+      } else {
+        // If not granted, toggle it back to false
+        _hourlyReminders = false;
+        await prefs.setBool('hourly_reminders', false);
+      }
+    } else {
+      await NotificationService.cancelHourlyReminder();
+    }
     notifyListeners();
   }
 

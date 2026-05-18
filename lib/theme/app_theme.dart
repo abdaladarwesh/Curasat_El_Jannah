@@ -118,7 +118,6 @@ class AppTheme {
           fontSize: 40,
           fontWeight: FontWeight.w600,
           height: 48 / 40,
-          letterSpacing: -0.8,
           color: AppColors.onSurface,
         ),
         headlineLarge: GoogleFonts.ibmPlexSansArabic(
@@ -138,6 +137,7 @@ class AppTheme {
           fontWeight: FontWeight.w400,
           height: 28 / 18,
           color: AppColors.onSurface,
+          letterSpacing: -0.50
         ),
         bodyMedium: GoogleFonts.ibmPlexSansArabic(
           fontSize: 16,
@@ -149,7 +149,6 @@ class AppTheme {
           fontSize: 14,
           fontWeight: FontWeight.w500,
           height: 20 / 14,
-          letterSpacing: 0.7,
           color: AppColors.onSurface,
         ),
         labelSmall: GoogleFonts.ibmPlexSansArabic(
@@ -229,11 +228,11 @@ class AppTheme {
         onSurfaceVariant: AppDarkColors.onSurfaceVariant,
       ),
       textTheme: TextTheme(
+
         displayLarge: GoogleFonts.ibmPlexSansArabic(
           fontSize: 40,
           fontWeight: FontWeight.w600,
           height: 48 / 40,
-          letterSpacing: -0.8,
           color: AppDarkColors.onSurface,
         ),
         headlineLarge: GoogleFonts.ibmPlexSansArabic(
@@ -264,14 +263,15 @@ class AppTheme {
           fontSize: 14,
           fontWeight: FontWeight.w500,
           height: 20 / 14,
-          letterSpacing: 0.7,
           color: AppDarkColors.onSurface,
+          letterSpacing: -0.50
         ),
         labelSmall: GoogleFonts.ibmPlexSansArabic(
           fontSize: 12,
           fontWeight: FontWeight.w600,
           height: 16 / 12,
           color: AppDarkColors.onSurface,
+          letterSpacing: -0.50
         ),
       ),
       appBarTheme: AppBarTheme(

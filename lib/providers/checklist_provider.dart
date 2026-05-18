@@ -38,10 +38,7 @@ class SunnahEntry {
 
   SunnahEntry({required this.name, this.isCompleted = false});
 
-  Map<String, dynamic> toJson() => {
-    'name': name,
-    'isCompleted': isCompleted,
-  };
+  Map<String, dynamic> toJson() => {'name': name, 'isCompleted': isCompleted};
 
   factory SunnahEntry.fromJson(Map<String, dynamic> json) => SunnahEntry(
     name: json['name'],
@@ -55,10 +52,7 @@ class BehaviorEntry {
 
   BehaviorEntry({required this.name, this.value = 0.5});
 
-  Map<String, dynamic> toJson() => {
-    'name': name,
-    'value': value,
-  };
+  Map<String, dynamic> toJson() => {'name': name, 'value': value};
 
   factory BehaviorEntry.fromJson(Map<String, dynamic> json) => BehaviorEntry(
     name: json['name'],
@@ -67,6 +61,26 @@ class BehaviorEntry {
 }
 
 class ChecklistProvider extends ChangeNotifier {
+  int _currentTabIndex = 0;
+  int get currentTabIndex => _currentTabIndex;
+
+  String? _scrollToSection;
+  String? get scrollToSection => _scrollToSection;
+
+  void setTabIndex(int index) {
+    _currentTabIndex = index;
+    notifyListeners();
+  }
+
+  void setScrollToSection(String? section) {
+    _scrollToSection = section;
+    notifyListeners();
+  }
+
+  void clearScrollToSection() {
+    _scrollToSection = null;
+  }
+
   List<PrayerEntry> _prayers = [
     PrayerEntry(name: 'الفجر', streak: 0),
     PrayerEntry(name: 'الظهر', streak: 0),
@@ -100,6 +114,12 @@ class ChecklistProvider extends ChangeNotifier {
   ];
 
   Map<String, dynamic> _history = {};
+  int _quoteIndex = 0;
+  String _installDate = '';
+  final List<String> _quranicQuotes = [
+    '﴿ قَدْ أَفْلَحَ مَن زَكَّاهَا﴾',
+    '﴿ مِّنَ الْمُؤْمِنِينَ رِجَالٌ صَدَقُوا مَا عَاهَدُوا اللَّهَ عَلَيْهِ  فَمِنْهُم مَّن قَضَىٰ نَحْبَهُ وَمِنْهُم مَّن يَنتَظِرُ  وَمَا بَدَّلُوا تَبْدِيلًا﴾',
+  ];
 
   List<PrayerEntry> get prayers => _prayers;
   List<SunnahEntry> get sunnahs => _sunnahs;
@@ -107,9 +127,88 @@ class ChecklistProvider extends ChangeNotifier {
   List<SunnahEntry> get others => _others;
   List<BehaviorEntry> get behaviors => _behaviors;
   Map<String, dynamic> get history => _history;
+  String get installDate => _installDate;
+  String get currentQuote =>
+      _quranicQuotes[_quoteIndex % _quranicQuotes.length];
 
-  int get completedPrayers =>
-      _prayers.where((p) => p.isCompleted).length;
+  int get commitmentDaysCount {
+    int count = 0;
+
+    // 1. Check history
+    _history.forEach((date, dayData) {
+      bool hasCompletedItem = false;
+
+      // Check prayers
+      final prayersList = dayData['prayers'] as List?;
+      if (prayersList != null) {
+        if (prayersList.any((p) => p['isCompleted'] == true)) {
+          hasCompletedItem = true;
+        }
+      }
+
+      // Check sunnahs
+      if (!hasCompletedItem) {
+        final sunnahsList = dayData['sunnahs'] as List?;
+        if (sunnahsList != null) {
+          if (sunnahsList.any((s) => s['isCompleted'] == true)) {
+            hasCompletedItem = true;
+          }
+        }
+      }
+
+      // Check athkar
+      if (!hasCompletedItem) {
+        final athkarList = dayData['athkar'] as List?;
+        if (athkarList != null) {
+          if (athkarList.any((a) => a['isCompleted'] == true)) {
+            hasCompletedItem = true;
+          }
+        }
+      }
+
+      // Check others
+      if (!hasCompletedItem) {
+        final othersList = dayData['others'] as List?;
+        if (othersList != null) {
+          if (othersList.any((o) => o['isCompleted'] == true)) {
+            hasCompletedItem = true;
+          }
+        }
+      }
+
+      // Check behaviors
+      if (!hasCompletedItem) {
+        final behaviorsList = dayData['behaviors'] as List?;
+        if (behaviorsList != null) {
+          if (behaviorsList.any(
+            (b) => (b['value'] as num?) != null && b['value'] > 0,
+          )) {
+            hasCompletedItem = true;
+          }
+        }
+      }
+
+      if (hasCompletedItem) {
+        count++;
+      }
+    });
+
+    // 2. Check today
+    bool hasCompletedToday =
+        _prayers.any((p) => p.isCompleted) ||
+        _sunnahs.any((s) => s.isCompleted) ||
+        _athkar.any((a) => a.isCompleted) ||
+        _others.any((o) => o.isCompleted) ||
+        _behaviors.any((b) => b.value > 0);
+
+    if (hasCompletedToday) {
+      count++;
+    }
+
+    return count;
+  }
+
+  int get completedPrayers => _prayers.where((p) => p.isCompleted).length;
 
   int get mosquePrayers =>
       _prayers.where((p) => p.location == PrayerLocation.mosque).length;
@@ -117,16 +216,14 @@ class ChecklistProvider extends ChangeNotifier {
   int get homePrayers =>
       _prayers.where((p) => p.location == PrayerLocation.home).length;
 
-  int get completedSunnahs =>
-      _sunnahs.where((s) => s.isCompleted).length;
+  int get completedSunnahs => _sunnahs.where((s) => s.isCompleted).length;
 
-  int get completedAthkar =>
-      _athkar.where((s) => s.isCompleted).length;
+  int get completedAthkar => _athkar.where((s) => s.isCompleted).length;
 
-  int get completedOthers =>
-      _others.where((s) => s.isCompleted).length;
+  int get completedOthers => _others.where((s) => s.isCompleted).length;
 
-  double get berWalden => _behaviors.firstWhere((b) => b.name == 'بر الوالدين').value;
+  double get berWalden =>
+      _behaviors.firstWhere((b) => b.name == 'بر الوالدين').value;
   //
   // double get dailyProgress {
   //   int totalTasks = _prayers.length + _sunnahs.length + _behaviors.length;
@@ -141,22 +238,36 @@ class ChecklistProvider extends ChangeNotifier {
     // --- First Half: Prayers (2/3) + Sunnahs & Others (1/3) ---
 
     // double prayerScore = _prayers.isEmpty ? 0 : completedPrayers / _prayers.length;
-    double prayerScore = _prayers.where((p) => p.isCompleted).fold(0.0, (prev, p) => p.location == PrayerLocation.mosque  ? prev + 1 : prev + 0.5) / _prayers.length;
+    double prayerScore =
+        _prayers
+            .where((p) => p.isCompleted)
+            .fold(
+              0.0,
+              (prev, p) =>
+                  p.location == PrayerLocation.mosque ? prev + 1 : prev + 0.5,
+            ) /
+        _prayers.length;
 
-    
-    int totalSunnahsAthkarOthers = _sunnahs.length + _athkar.length + _others.length;
-    int completedSunnahsAthkarOthers = completedSunnahs + completedAthkar + completedOthers;
-    double sunnahScore = totalSunnahsAthkarOthers == 0 
-        ? 0 
+    int totalSunnahsAthkarOthers =
+        _sunnahs.length + _athkar.length + _others.length;
+    int completedSunnahsAthkarOthers =
+        completedSunnahs + completedAthkar + completedOthers;
+    double sunnahScore = totalSunnahsAthkarOthers == 0
+        ? 0
         : completedSunnahsAthkarOthers / totalSunnahsAthkarOthers;
-    
+
     double firstHalf = (prayerScore * (2 / 3)) + (sunnahScore * (1 / 3));
 
     // --- Second Half: بر الوالدين (2/3) + التعامل مع الإخوة (1/3) ---
-    BehaviorEntry barAlWalidayn = _behaviors.firstWhere((b) => b.name == 'بر الوالدين');
-    BehaviorEntry dealings = _behaviors.firstWhere((b) => b.name == 'التعامل مع الإخوة');
+    BehaviorEntry barAlWalidayn = _behaviors.firstWhere(
+      (b) => b.name == 'بر الوالدين',
+    );
+    BehaviorEntry dealings = _behaviors.firstWhere(
+      (b) => b.name == 'التعامل مع الإخوة',
+    );
 
-    double secondHalf = (barAlWalidayn.value * (2 / 3)) + (dealings.value * (1 / 3));
+    double secondHalf =
+        (barAlWalidayn.value * (2 / 3)) + (dealings.value * (1 / 3));
 
     return ((firstHalf * 0.5) + (secondHalf * 0.5)).clamp(0.0, 1.0);
   }
@@ -170,10 +281,22 @@ class ChecklistProvider extends ChangeNotifier {
     final behaviorsJson = prefs.getString('behaviors');
     final historyJson = prefs.getString('history');
     final lastDate = prefs.getString('last_date');
+    _quoteIndex = prefs.getInt('quote_index') ?? 0;
     final today = DateTime.now().toIso8601String().substring(0, 10);
 
     if (historyJson != null) {
       _history = jsonDecode(historyJson);
+    }
+
+    _installDate = prefs.getString('install_date') ?? '';
+    if (_installDate.isEmpty) {
+      if (_history.isNotEmpty) {
+        final sortedDates = _history.keys.toList()..sort();
+        _installDate = sortedDates.first;
+      } else {
+        _installDate = today;
+      }
+      await prefs.setString('install_date', _installDate);
     }
 
     if (prayersJson != null) {
@@ -216,7 +339,7 @@ class ChecklistProvider extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     final lastDate = prefs.getString('last_date');
     final today = DateTime.now().toIso8601String().substring(0, 10);
-    
+
     if (lastDate != null && lastDate != today) {
       await _saveToHistory(prefs, lastDate);
       _resetDaily();
@@ -262,20 +385,39 @@ class ChecklistProvider extends ChangeNotifier {
     final today = DateTime.now().toIso8601String().substring(0, 10);
     await prefs.setString('last_date', today);
     await prefs.setString(
-        'prayers', jsonEncode(_prayers.map((e) => e.toJson()).toList()));
+      'prayers',
+      jsonEncode(_prayers.map((e) => e.toJson()).toList()),
+    );
     await prefs.setString(
-        'sunnahs', jsonEncode(_sunnahs.map((e) => e.toJson()).toList()));
+      'sunnahs',
+      jsonEncode(_sunnahs.map((e) => e.toJson()).toList()),
+    );
     await prefs.setString(
-        'athkar', jsonEncode(_athkar.map((e) => e.toJson()).toList()));
+      'athkar',
+      jsonEncode(_athkar.map((e) => e.toJson()).toList()),
+    );
     await prefs.setString(
-        'others', jsonEncode(_others.map((e) => e.toJson()).toList()));
+      'others',
+      jsonEncode(_others.map((e) => e.toJson()).toList()),
+    );
     await prefs.setString(
-        'behaviors', jsonEncode(_behaviors.map((e) => e.toJson()).toList()));
+      'behaviors',
+      jsonEncode(_behaviors.map((e) => e.toJson()).toList()),
+    );
+    await prefs.setInt('quote_index', _quoteIndex);
+  }
+
+  void nextQuote() {
+    _quoteIndex = (_quoteIndex + 1) % _quranicQuotes.length;
+    _saveAll();
+    notifyListeners();
   }
 
   void togglePrayer(int index) {
     _prayers[index].isCompleted = !_prayers[index].isCompleted;
-    if (!_prayers[index].isCompleted) {
+    if (_prayers[index].isCompleted) {
+      _prayers[index].location = PrayerLocation.mosque;
+    } else {
       _prayers[index].location = PrayerLocation.none;
     }
     notifyListeners();

@@ -38,9 +38,9 @@ class _SplashScreenState extends State<SplashScreen>
 
     final userProvider = Provider.of<UserProvider>(context, listen: false);
     if (userProvider.isSetupComplete) {
-      Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const HomeShell()),
-      );
+      Navigator.of(
+        context,
+      ).pushReplacement(MaterialPageRoute(builder: (_) => const HomeShell()));
     } else {
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const WelcomeInfoScreen()),
@@ -57,7 +57,7 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.onPrimary,
+      backgroundColor: Color(0xFF003829),
       body: Center(
         child: FadeTransition(
           opacity: _fadeAnimation,

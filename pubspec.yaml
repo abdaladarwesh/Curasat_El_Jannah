@@ -19,11 +19,26 @@ dependencies:
   percent_indicator: ^4.2.5
   intl: ^0.20.2
   hijri: ^3.0.0
+  flutter_local_notifications: ^20.1.0
+  timezone: ^0.10.1
+  flutter_timezone: ^5.0.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^5.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/back icon.png"
+  adaptive_icon_background: "#f2e7dc"
+  adaptive_icon_foreground: "assets/noback icon.png"
+  adaptive_icon_monochrome: "assets/noback icon.png"
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/

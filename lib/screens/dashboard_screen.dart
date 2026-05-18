@@ -6,24 +6,37 @@ import 'package:provider/provider.dart';
 import '../providers/checklist_provider.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_card.dart';
+import 'athkar_screen.dart';
 
-class DashboardScreen extends StatelessWidget {
+class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
 
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
 
-
+class _DashboardScreenState extends State<DashboardScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // Move to next quote when screen is first opened in the session
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        context.read<ChecklistProvider>().nextQuote();
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final checklist = Provider.of<ChecklistProvider>(context);
     final textTheme = Theme.of(context).textTheme;
 
-    final randomQuranicQuote = [
-      '﴿ قَدْ أَفْلَحَ مَن زَكَّاهَا﴾',
-      '﴿ مِّنَ الْمُؤْمِنِينَ رِجَالٌ صَدَقُوا مَا عَاهَدُوا اللَّهَ عَلَيْهِ ۖ فَمِنْهُم مَّن قَضَىٰ نَحْبَهُ وَمِنْهُم مَّن يَنتَظِرُ ۖ وَمَا بَدَّلُوا تَبْدِيلًا﴾'
-    ][Random().nextInt(2)];
+    final randomQuranicQuote = checklist.currentQuote;
 
-    final salawatInMasjid = checklist.prayers.where((p) => p.location == PrayerLocation.mosque).length;
+    final salawatInMasjid = checklist.prayers
+        .where((p) => p.location == PrayerLocation.mosque)
+        .length;
 
     final progress = checklist.dailyProgress;
     final progressPercent = (progress * 100).round();
@@ -55,10 +68,8 @@ class DashboardScreen extends StatelessWidget {
       if (value >= 0.5) {
         return "لا بأس، لكن يمكنك الاهتمام أكثر بوالديك";
       }
-      return "تحتاج إلى الاهتمام أكثر ببر الوالديك ⚠️";
+      return "تحتاج إلى الاهتمام أكثر ببر والديك ⚠️";
     }
-
-
 
     return Directionality(
       textDirection: TextDirection.rtl,
@@ -68,7 +79,7 @@ class DashboardScreen extends StatelessWidget {
           children: [
             const SizedBox(height: 16),
             Text(
-              'لوحة التحكم',
+              "الصفحة الرئيسية",
               style: textTheme.headlineLarge,
               textAlign: TextAlign.center,
             ),
@@ -77,7 +88,7 @@ class DashboardScreen extends StatelessWidget {
               randomQuranicQuote,
               style: textTheme.bodyMedium?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
-                fontStyle: FontStyle.italic,
+                // fontStyle: FontStyle.italic,
               ),
               textAlign: TextAlign.center,
             ),
@@ -106,8 +117,9 @@ class DashboardScreen extends StatelessWidget {
                 ],
               ),
               progressColor: Theme.of(context).colorScheme.secondary,
-              backgroundColor:
-                  Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.1),
+              backgroundColor: Theme.of(
+                context,
+              ).colorScheme.primaryContainer.withValues(alpha: 0.1),
               circularStrokeCap: CircularStrokeCap.round,
               animation: true,
               animationDuration: 800,
@@ -137,8 +149,9 @@ class DashboardScreen extends StatelessWidget {
                   ),
                   _CommitmentStat(
                     icon: Icons.menu_book_outlined,
-                    value: '${checklist.completedSunnahs} / ${checklist.sunnahs.length}',
-                    label: 'ألسنن الرواتب',
+                    value:
+                        '${checklist.completedSunnahs} / ${checklist.sunnahs.length}',
+                    label: 'السنن الرواتب',
                   ),
                   _CommitmentStat(
                     icon: Icons.volunteer_activism_outlined,
@@ -155,22 +168,43 @@ class DashboardScreen extends StatelessWidget {
               title: 'الصلوات',
               subtitle:
                   '${checklist.completedPrayers}/${checklist.prayers.length} اكتملت اليوم',
+              onTap: () {
+                checklist.setTabIndex(1);
+              },
             ),
             const SizedBox(height: 12),
             _DashboardInfoCard(
               icon: Icons.spa_outlined,
-              iconBgColor:
-                  Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.3),
+              iconBgColor: Theme.of(
+                context,
+              ).colorScheme.secondaryContainer.withValues(alpha: 0.3),
               title: 'الأذكار',
-              subtitle: athkarText()
+              subtitle: athkarText(),
+              onTap:
+                  (!checklist.athkar[0].isCompleted ||
+                      !checklist.athkar[1].isCompleted)
+                  ? () {
+                      Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const AthkarScreen(),
+                        ),
+                      );
+                    }
+                  : null,
             ),
             const SizedBox(height: 12),
             _DashboardInfoCard(
               icon: Icons.favorite_outline,
-              iconBgColor:
-                  Theme.of(context).colorScheme.secondaryContainer.withValues(alpha: 0.3),
+              iconBgColor: Theme.of(
+                context,
+              ).colorScheme.secondaryContainer.withValues(alpha: 0.3),
               title: 'السلوك',
               subtitle: barAlWalidaynText(),
+              onTap: () {
+                checklist.setTabIndex(1);
+                checklist.setScrollToSection('behavior');
+              },
             ),
             const SizedBox(height: 24),
           ],
@@ -201,7 +235,11 @@ class _CommitmentStat extends StatelessWidget {
         borderRadius: 20,
         child: Column(
           children: [
-            Icon(icon, size: 28, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            Icon(
+              icon,
+              size: 28,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
             const SizedBox(height: 8),
             Text(
               value,
@@ -231,54 +269,66 @@ class _DashboardInfoCard extends StatelessWidget {
   final Color iconBgColor;
   final String title;
   final String subtitle;
+  final VoidCallback? onTap;
 
   const _DashboardInfoCard({
     required this.icon,
     required this.iconBgColor,
     required this.title,
     required this.subtitle,
+    this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    return GlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      borderRadius: 20,
-      child: Row(
-        children: [
-          Container(
-            width: 48,
-            height: 48,
-            decoration: BoxDecoration(
-              color: iconBgColor,
-              borderRadius: BorderRadius.circular(14),
+    return GestureDetector(
+      onTap: onTap,
+      child: GlassCard(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+        borderRadius: 20,
+        child: Row(
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(
+                color: iconBgColor,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(
+                icon,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+                size: 24,
+              ),
             ),
-            child: Icon(icon, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 24),
-          ),
-          const SizedBox(width: 16),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: textTheme.headlineMedium?.copyWith(fontSize: 18)),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: textTheme.bodyMedium?.copyWith(
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontSize: 14,
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: textTheme.headlineMedium?.copyWith(fontSize: 18),
                   ),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              ),
             ),
-          ),
-          Icon(
-            Icons.chevron_right,
-            color: Theme.of(context).colorScheme.outline,
-            size: 24,
-          ),
-        ],
+            Icon(
+              Icons.chevron_right,
+              color: Theme.of(context).colorScheme.outline,
+              size: 24,
+            ),
+          ],
+        ),
       ),
     );
   }

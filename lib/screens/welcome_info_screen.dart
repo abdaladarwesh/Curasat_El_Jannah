@@ -90,24 +90,29 @@ class _WelcomeInfoScreenState extends State<WelcomeInfoScreen> {
                       children: [
                         Container(
                           padding: const EdgeInsets.all(32),
-                          decoration:  BoxDecoration(
-                            color: Theme.of(context).colorScheme.surfaceContainer,
+                          decoration: BoxDecoration(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainer,
                             shape: BoxShape.circle,
                           ),
                           child: Icon(
                             _getIcon(_onboardingData[index]['icon']!),
                             size: 100,
-                            color: Theme.of(context).colorScheme.primaryContainer,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.primaryContainer,
                           ),
                         ),
                         const SizedBox(height: 48),
                         Text(
                           _onboardingData[index]['title']!,
-                          style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            fontSize: 32,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).colorScheme.onSurface,
-                          ),
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                fontSize: 32,
+                                fontWeight: FontWeight.bold,
+                                color: Theme.of(context).colorScheme.onSurface,
+                              ),
                           textAlign: TextAlign.center,
                           textDirection: TextDirection.rtl,
                         ),
@@ -115,7 +120,9 @@ class _WelcomeInfoScreenState extends State<WelcomeInfoScreen> {
                         Text(
                           _onboardingData[index]['description']!,
                           style: textTheme.bodyLarge?.copyWith(
-                            color: Theme.of(context).colorScheme.onSurfaceVariant,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                             height: 1.5,
                           ),
                           textAlign: TextAlign.center,
@@ -135,7 +142,9 @@ class _WelcomeInfoScreenState extends State<WelcomeInfoScreen> {
                   TextButton(
                     onPressed: () {
                       Navigator.of(context).pushReplacement(
-                        MaterialPageRoute(builder: (_) => const WelcomeSetupScreen()),
+                        MaterialPageRoute(
+                          builder: (_) => const WelcomeSetupScreen(),
+                        ),
                       );
                     },
                     child: Text(
@@ -164,7 +173,9 @@ class _WelcomeInfoScreenState extends State<WelcomeInfoScreen> {
                   ElevatedButton(
                     onPressed: _nextPage,
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+                      backgroundColor: Theme.of(
+                        context,
+                      ).colorScheme.primaryContainer,
                       foregroundColor: Theme.of(context).colorScheme.onPrimary,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(24),
@@ -181,6 +192,7 @@ class _WelcomeInfoScreenState extends State<WelcomeInfoScreen> {
                           : 'التالي',
                       style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         fontWeight: FontWeight.bold,
+                        color: Colors.white,
                       ),
                     ),
                   ),

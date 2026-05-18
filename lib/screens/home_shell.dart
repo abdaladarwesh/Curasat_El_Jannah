@@ -17,8 +17,6 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
-  int _currentIndex = 0;
-
   @override
   void initState() {
     super.initState();
@@ -34,7 +32,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      Provider.of<ChecklistProvider>(context, listen: false).checkAndResetIfNewDay();
+      Provider.of<ChecklistProvider>(
+        context,
+        listen: false,
+      ).checkAndResetIfNewDay();
     }
   }
 
@@ -47,25 +48,32 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   final List<_NavItem> _navItems = const [
     _NavItem(
-        icon: Icons.dashboard_outlined,
-        activeIcon: Icons.dashboard,
-        label: 'dashboard'),
+      icon: Icons.dashboard_outlined,
+      activeIcon: Icons.dashboard,
+      label: 'الرئيسية',
+    ),
     _NavItem(
-        icon: Icons.checklist_outlined,
-        activeIcon: Icons.checklist,
-        label: 'checklist'),
+      icon: Icons.checklist_outlined,
+      activeIcon: Icons.checklist,
+      label: 'المهام',
+    ),
     _NavItem(
-        icon: Icons.analytics_outlined,
-        activeIcon: Icons.analytics,
-        label: 'analytics'),
+      icon: Icons.analytics_outlined,
+      activeIcon: Icons.analytics,
+      label: 'إلتزامك',
+    ),
     _NavItem(
-        icon: Icons.person_outline,
-        activeIcon: Icons.person,
-        label: 'person'),
+      icon: Icons.person_outline,
+      activeIcon: Icons.person,
+      label: 'الإعدادات',
+    ),
   ];
 
   @override
   Widget build(BuildContext context) {
+    final checklistProvider = context.watch<ChecklistProvider>();
+    final currentIndex = checklistProvider.currentTabIndex;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(
@@ -93,12 +101,21 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         ),
         theme: BottomBarThemeData(
           barDecoration: BoxDecoration(
-            color: Theme.of(context).brightness == Brightness.dark ? Colors.black.withValues(alpha: 0.8) : Colors.white.withValues(alpha: 0.8),
+            color: Theme.of(context).brightness == Brightness.dark
+                ? Colors.black.withValues(alpha: 0.8)
+                : Colors.white.withValues(alpha: 0.8),
             borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: Theme.of(context).brightness == Brightness.dark ? Colors.white.withValues(alpha: 0.1) : Colors.white.withValues(alpha: 0.4), width: 1),
+            border: Border.all(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? Colors.white.withValues(alpha: 0.1)
+                  : Colors.white.withValues(alpha: 0.4),
+              width: 1,
+            ),
             boxShadow: [
               BoxShadow(
-                color: Theme.of(context).brightness == Brightness.dark ? Colors.black.withValues(alpha: 0.2) : const Color(0xFF003527).withValues(alpha: 0.08),
+                color: Theme.of(context).brightness == Brightness.dark
+                    ? Colors.black.withValues(alpha: 0.2)
+                    : const Color(0xFF003527).withValues(alpha: 0.08),
                 blurRadius: 30,
                 offset: const Offset(0, 10),
               ),
@@ -107,26 +124,28 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
           iconWidth: 30,
           iconHeight: 30,
         ),
-        scrollBehavior: const BottomBarScrollBehavior(
-          hideOnScroll: true,
-        ),
+        scrollBehavior: const BottomBarScrollBehavior(hideOnScroll: true),
         showIcon: false,
-        body: IndexedStack(
-          index: _currentIndex,
-          children: _screens,
-        ),
+        body: IndexedStack(index: currentIndex, children: _screens),
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: List.generate(_navItems.length, (index) {
-              final isActive = _currentIndex == index;
+              final isActive = currentIndex == index;
               return GestureDetector(
-                onTap: () => setState(() => _currentIndex = index),
+                onTap: () {
+                  if (index == 0 && currentIndex != index) {
+                    context.read<ChecklistProvider>().nextQuote();
+                  }
+                  checklistProvider.setTabIndex(index);
+                },
                 behavior: HitTestBehavior.opaque,
                 child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -144,8 +163,9 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                         _navItems[index].label,
                         style: TextStyle(
                           fontSize: 11,
-                          fontWeight:
-                              isActive ? FontWeight.w600 : FontWeight.w400,
+                          fontWeight: isActive
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                           color: isActive
                               ? Theme.of(context).colorScheme.primaryContainer
                               : Theme.of(context).colorScheme.outline,
@@ -153,12 +173,14 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                       ),
                       if (isActive)
                         Container(
-                          margin:  EdgeInsets.only(top: 4),
+                          margin: EdgeInsets.only(top: 4),
                           width: 5,
                           height: 5,
-                          decoration:  BoxDecoration(
+                          decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: Theme.of(context).colorScheme.primaryContainer,
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.primaryContainer,
                           ),
                         ),
                     ],
