@@ -86,8 +86,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             const SizedBox(height: 8),
             Text(
               randomQuranicQuote,
-              style: textTheme.bodyMedium?.copyWith(
+              style: GoogleFonts.amiri(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
+
                 // fontStyle: FontStyle.italic,
               ),
               textAlign: TextAlign.center,
@@ -170,6 +171,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   '${checklist.completedPrayers}/${checklist.prayers.length} اكتملت اليوم',
               onTap: () {
                 checklist.setTabIndex(1);
+                checklist.setScrollToSection('prayers');
               },
             ),
             const SizedBox(height: 12),
@@ -180,18 +182,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
               ).colorScheme.secondaryContainer.withValues(alpha: 0.3),
               title: 'الأذكار',
               subtitle: athkarText(),
-              onTap:
-                  (!checklist.athkar[0].isCompleted ||
-                      !checklist.athkar[1].isCompleted)
-                  ? () {
-                      Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (context) => const AthkarScreen(),
-                        ),
-                      );
-                    }
-                  : null,
+              onTap: () {
+                final sabah = checklist.athkar[0];
+                final masaa = checklist.athkar[1];
+                int? initialTab;
+                if (!sabah.isCompleted && masaa.isCompleted) {
+                  initialTab = 0;
+                } else if (sabah.isCompleted && !masaa.isCompleted) {
+                  initialTab = 1;
+                }
+                
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => AthkarScreen(initialTab: initialTab),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 12),
             _DashboardInfoCard(

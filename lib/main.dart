@@ -7,7 +7,9 @@ import 'providers/user_provider.dart';
 import 'providers/checklist_provider.dart';
 import 'providers/achievement_provider.dart';
 import 'providers/theme_provider.dart';
+import 'providers/ui_state_provider.dart';
 import 'theme/app_theme.dart';
+import 'package:just_audio_background/just_audio_background.dart';
 import 'screens/splash_screen.dart';
 import 'services/notification_service.dart';
 
@@ -15,6 +17,13 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   HijriCalendar.setLocal('ar');
   await NotificationService.init();
+  
+  await JustAudioBackground.init(
+    androidNotificationChannelId: 'com.ryanheise.bg_demo.channel.audio',
+    androidNotificationChannelName: 'Audio playback',
+    androidNotificationOngoing: true,
+  );
+
   runApp(
     MultiProvider(
       providers: [
@@ -26,6 +35,7 @@ void main() async {
           create: (_) => AchievementProvider()..loadFromPrefs(),
         ),
         ChangeNotifierProvider(create: (_) => ThemeProvider()..loadFromPrefs()),
+        ChangeNotifierProvider(create: (_) => UiStateProvider()),
       ],
       child: const CurasatApp(),
     ),

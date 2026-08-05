@@ -145,13 +145,12 @@ class DayDetailsScreen extends StatelessWidget {
                     .map((a) => _CheckItem(item: a as Map<String, dynamic>))
                     .toList(),
               ),
-              if ((dayData['additionalWorships'] as List<dynamic>? ?? [])
-                  .isNotEmpty)
+
                 _SectionCard(
                   title: 'عبادات أخرى',
                   icon: Icons.star_outline,
                   children:
-                      (dayData['additionalWorships'] as List<dynamic>? ?? [])
+                      (dayData['others'] as List<dynamic>? ?? [])
                           .map(
                             (w) => _CheckItem(item: w as Map<String, dynamic>),
                           )

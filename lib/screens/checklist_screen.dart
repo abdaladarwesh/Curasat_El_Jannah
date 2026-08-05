@@ -101,7 +101,7 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
             ),
             AyahContainer(
               aya:
-                  "﴿ اتْلُ مَا أُوحِيَ إِلَيْكَ مِنَ الْكِتَابِ وَأَقِمِ الصَّلَاةَ ۖ إِنَّ الصَّلَاةَ تَنْهَىٰ عَنِ الْفَحْشَاءِ وَالْمُنكَرِ ۗ وَلَذِكْرُ اللَّهِ أَكْبَرُ ۗ وَاللَّهُ يَعْلَمُ مَا تَصْنَعُونَ﴾",
+                  "﴿ اتْلُ مَا أُوحِيَ إِلَيْكَ مِنَ الْكِتَابِ وَأَقِمِ الصَّلَاةَ ۖ إِنَّ الصَّلَاةَ تَنْهَىٰ عَنِ الْفَحْشَاءِ وَالْمُنكَرِ ۗ وَلَذِكْرُ اللَّهِ أَكْبَرُ ۗ وَاللَّهُ يَعْلَمُ مَا تَصْنَعُونَ﴾" + "\n[ العنكبوت: 45]",
             ),
             const SizedBox(height: 12),
             ...List.generate(checklist.prayers.length, (index) {
@@ -153,7 +153,7 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
             ),
             AyahContainer(
               aya:
-                  "ما مِن عَبدٍ مُسلِمٍ يُصَلِّي للَّهِ كُلَّ يَومٍ ثِنتَي عَشرةَ رَكعةً تَطَوُّعًا، غيرَ فريضةٍ، إلَّا بَنى اللهُ له بَيتًا في الجَنَّةِ",
+                  "ما مِن عَبدٍ مُسلِمٍ يُصَلِّي للَّهِ كُلَّ يَومٍ ثِنتَي عَشرةَ رَكعةً تَطَوُّعًا، غيرَ فريضةٍ، إلَّا بَنى اللهُ له بَيتًا في الجَنَّةِ" + "\nأخرجه الترمذي (414)",
             ),
             const SizedBox(height: 12),
             GlassCard(
@@ -247,10 +247,19 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
                     children: [
                       TextButton.icon(
                         onPressed: () {
+                          final sabah = checklist.athkar[0];
+                          final masaa = checklist.athkar[1];
+                          int? initialTab;
+                          if (!sabah.isCompleted && masaa.isCompleted) {
+                            initialTab = 0;
+                          } else if (sabah.isCompleted && !masaa.isCompleted) {
+                            initialTab = 1;
+                          }
+
                           Navigator.push(
                             context,
                             MaterialPageRoute(
-                              builder: (context) => const AthkarScreen(),
+                              builder: (context) => AthkarScreen(initialTab: initialTab),
                             ),
                           );
                         },
@@ -287,7 +296,7 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
             const SizedBox(height: 12),
             AyahContainer(
               aya:
-                  "﴿ الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ﴾",
+                  "﴿ الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ﴾" + "\n[ الرعد: 28]",
             ),
             GlassCard(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -389,7 +398,7 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
             const SizedBox(height: 12),
             AyahContainer(
               aya:
-                  "وما يَزالُ عَبدي يَتَقَرَّبُ إليَّ بالنَّوافِلِ حتَّى أُحِبَّه",
+                  "وما يَزالُ عَبدي يَتَقَرَّبُ إليَّ بالنَّوافِلِ حتَّى أُحِبَّه" + "\n[صحيح البخاري] (8/ 105)",
             ),
             GlassCard(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -472,7 +481,7 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
             const SizedBox(height: 12),
             AyahContainer(
               aya:
-                  "﴿ وَوَصَّيْنَا الْإِنسَانَ بِوَالِدَيْهِ حَمَلَتْهُ أُمُّهُ وَهْنًا عَلَىٰ وَهْنٍ وَفِصَالُهُ فِي عَامَيْنِ أَنِ اشْكُرْ لِي وَلِوَالِدَيْكَ إِلَيَّ الْمَصِيرُ﴾",
+                  "﴿ وَوَصَّيْنَا الْإِنسَانَ بِوَالِدَيْهِ حَمَلَتْهُ أُمُّهُ وَهْنًا عَلَىٰ وَهْنٍ وَفِصَالُهُ فِي عَامَيْنِ أَنِ اشْكُرْ لِي وَلِوَالِدَيْكَ إِلَيَّ الْمَصِيرُ﴾" + "\n[ لقمان: 14]",
             ),
             GlassCard(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
@@ -700,7 +709,9 @@ class AyahContainer extends StatelessWidget {
           padding: const EdgeInsets.all(20.0),
           child: Text(
             aya,
-            style: Theme.of(context).textTheme.labelLarge?.copyWith(
+
+            style: GoogleFonts.amiri(
+              height: 2,
               color: Theme.of(context).colorScheme.secondary,
               fontSize: 20,
             ),

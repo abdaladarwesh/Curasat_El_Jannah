@@ -8,6 +8,8 @@ class GlassCard extends StatelessWidget {
   final EdgeInsetsGeometry? margin;
   final double borderRadius;
   final double blurAmount;
+  final Color? customColor;
+  final Border? customBorder;
 
   const GlassCard({
     super.key,
@@ -16,6 +18,8 @@ class GlassCard extends StatelessWidget {
     this.margin,
     this.borderRadius = 24,
     this.blurAmount = 20,
+    this.customColor,
+    this.customBorder,
   });
 
   @override
@@ -24,10 +28,10 @@ class GlassCard extends StatelessWidget {
       margin: margin ?? const EdgeInsets.symmetric(horizontal: 24),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(borderRadius),
-        color: Theme.of(context).brightness == Brightness.dark
+        color: customColor ?? (Theme.of(context).brightness == Brightness.dark
             ? Colors.black.withValues(alpha: 0.4)
-            : AppColors.glassWhite,
-        border: Border.all(
+            : AppColors.glassWhite),
+        border: customBorder ?? Border.all(
           color: Theme.of(context).brightness == Brightness.dark
               ? Colors.white.withValues(alpha: 0.1)
               : AppColors.glassStroke,

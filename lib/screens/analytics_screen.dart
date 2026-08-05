@@ -209,12 +209,12 @@ class _WeeklyStreakCard extends StatelessWidget {
             children: [
               Flexible(
                 child: Text(
-                  "﴿ الَّذِينَ إِن مَّكَّنَّاهُمْ فِي الْأَرْضِ أَقَامُوا الصَّلَاةَ وَآتَوُا الزَّكَاةَ وَأَمَرُوا بِالْمَعْرُوفِ وَنَهَوْا عَنِ الْمُنكَرِ ۗ وَلِلَّهِ عَاقِبَةُ الْأُمُورِ﴾",
-                  style: textTheme.labelSmall?.copyWith(
+                  "﴿ الَّذِينَ إِن مَّكَّنَّاهُمْ فِي الْأَرْضِ أَقَامُوا الصَّلَاةَ وَآتَوُا الزَّكَاةَ وَأَمَرُوا بِالْمَعْرُوفِ وَنَهَوْا عَنِ الْمُنكَرِ ۗ وَلِلَّهِ عَاقِبَةُ الْأُمُورِ﴾" + "\n[ سورة الحج: 41]",
+                  style: GoogleFonts.amiri(
                     color: Theme.of(context).colorScheme.secondary,
                     fontWeight: FontWeight.w700,
-                    fontSize: 15,
-                    letterSpacing: -0.50,
+                    fontSize: 17,
+                    height: 2
                   ),
                   textAlign: TextAlign.center,
                 ),

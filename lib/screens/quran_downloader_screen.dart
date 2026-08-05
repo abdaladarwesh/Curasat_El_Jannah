@@ -1,0 +1,836 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
+import '../widgets/glass_card.dart';
+
+class QuranDownloaderScreen extends StatefulWidget {
+  const QuranDownloaderScreen({super.key});
+
+  @override
+  State<QuranDownloaderScreen> createState() => _QuranDownloaderScreenState();
+}
+
+class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+  static const List<String> surahNames = [
+    "الفاتحة", "البقرة", "آل عمران", "النساء", "المائدة", "الأنعام", "الأعراف", "الأنفال", "التوبة", "يونس",
+    "هود", "يوسف", "الرعد", "إبراهيم", "الحجر", "النحل", "الإسراء", "الكهف", "مريم", "طه",
+    "الأنبياء", "الحج", "المؤمنون", "النور", "الفرقان", "الشعراء", "النمل", "القصص", "العنكبوت", "الروم",
+    "لقمان", "السجدة", "الأحزاب", "سبأ", "فاطر", "يس", "الصافات", "ص", "الزمر", "غافر",
+    "فصلت", "الشورى", "الزخرف", "الدخان", "الجاثية", "الأحقاف", "محمد", "الفتح", "الحجرات", "ق",
+    "الذاريات", "الطور", "النجم", "القمر", "الرحمن", "الواقعة", "الحديد", "المجادلة", "الحشر", "الممتحنة",
+    "الصف", "الجمعة", "المنافقون", "التغابن", "الطلاق", "التحريم", "الملك", "القلم", "الحاقة", "المعارج",
+    "نوح", "الجن", "المزمل", "المدثر", "القيامة", "الإنسان", "المرسلات", "النبأ", "النازعات", "عبس",
+    "التكوير", "الانفطار", "المطففين", "الانشقاق", "البروج", "الطارق", "الأعلى", "الغاشية", "الفجر", "البلد",
+    "الشمس", "الليل", "الضحى", "الشرح", "التين", "العلق", "القدر", "البينة", "الزلزلة", "العاديات",
+    "القارعة", "التكاثر", "العصر", "الهمزة", "الفيل", "قريش", "الماعون", "الكوثر", "الكافرون", "النصر",
+    "المسد", "الإخلاص", "الفلق", "الناس"
+  ];
+
+  bool _isPageMode = true;
+  int? _selectedSurahNumber;
+  final TextEditingController _startAyahController = TextEditingController();
+  final TextEditingController _endAyahController = TextEditingController();
+  final TextEditingController _pageController = TextEditingController();
+  bool _isDownloading = false;
+  double _progress = 0.0;
+  String _statusText = "Ready to download";
+
+  final String apiBaseUrl = "https://api.alquran.cloud/v1/page/{}/quran-uthmani";
+  final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
+
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  bool _isPlaying = false;
+  bool _isRepeat = false;
+  Duration _duration = Duration.zero;
+  Duration _position = Duration.zero;
+  String? _currentAudioPath;
+  List<Map<String, dynamic>> _downloadedPages = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDownloadedPages();
+    _audioPlayer.playerStateStream.listen((state) {
+      if (mounted) {
+        setState(() {
+          _isPlaying = state.playing;
+        });
+      }
+    });
+    _audioPlayer.durationStream.listen((newDuration) {
+      if (mounted) {
+        setState(() {
+          _duration = newDuration ?? Duration.zero;
+        });
+      }
+    });
+    _audioPlayer.positionStream.listen((newPosition) {
+      if (mounted) {
+        setState(() {
+          _position = newPosition;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    _startAyahController.dispose();
+    _endAyahController.dispose();
+    _audioPlayer.dispose();
+    super.dispose();
+  }
+
+  void _updateStatus(String status, [double? progress]) {
+    if (!mounted) return;
+    setState(() {
+      _statusText = status;
+      if (progress != null) {
+        _progress = progress;
+      }
+    });
+  }
+
+  Future<bool> _requestPermissions() async {
+    if (Platform.isAndroid) {
+      if (await Permission.manageExternalStorage.request().isGranted) {
+        return true;
+      }
+      if (await Permission.storage.request().isGranted) {
+        return true;
+      }
+      return false;
+    }
+    return true; // iOS handles permissions differently, but we'll assume true for this scope
+  }
+
+  Future<void> _startProcess() async {
+    FocusScope.of(context).unfocus();
+    
+    // We don't need to request storage permissions because getApplicationDocumentsDirectory()
+    // is an app-specific directory that doesn't require any permissions to read or write!
+
+    if (_isPageMode) {
+      final pageStr = _pageController.text.trim();
+      final pageNum = int.tryParse(pageStr);
+      
+      if (pageNum == null || pageNum < 1 || pageNum > 604) {
+        _showError("يرجى إدخال رقم صفحة صحيح (1-604).");
+        return;
+      }
+
+      setState(() {
+        _isDownloading = true;
+        _progress = 0.0;
+        _statusText = "Starting...";
+      });
+
+      try {
+        await _processPage(pageNum);
+      } catch (e) {
+        _showError("An unexpected error occurred: $e");
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isDownloading = false;
+          });
+        }
+      }
+    } else {
+      if (_selectedSurahNumber == null) {
+        _showError("يرجى اختيار السورة.");
+        return;
+      }
+      final start = int.tryParse(_startAyahController.text.trim());
+      final end = int.tryParse(_endAyahController.text.trim());
+      
+      if (start == null || end == null || start < 1 || end < start) {
+        _showError("يرجى إدخال نطاق آيات صحيح.");
+        return;
+      }
+      
+      setState(() {
+        _isDownloading = true;
+        _progress = 0.0;
+        _statusText = "Starting...";
+      });
+
+      try {
+        await _processAyahRange(_selectedSurahNumber!, start, end);
+      } catch (e) {
+        _showError("An unexpected error occurred: $e");
+      } finally {
+        if (mounted) {
+          setState(() {
+            _isDownloading = false;
+          });
+        }
+      }
+    }
+  }
+
+  Future<void> _processPage(int pageNumber) async {
+    _updateStatus("Fetching page mapping from API...");
+    final pageData = await _getPageMapping(pageNumber);
+    final ayahs = pageData['mapping'] as List<Map<String, int>>;
+    final surahName = pageData['surahName'] as String;
+    final startAyah = pageData['startAyah'] as int;
+    final endAyah = pageData['endAyah'] as int;
+
+    if (ayahs.isEmpty) {
+      _showError("No ayahs found for this page.");
+      return;
+    }
+
+    int totalAyahs = ayahs.length;
+    _updateStatus("Found $totalAyahs ayahs. Checking cache/downloading...", 0.1);
+
+    Directory cacheDir = await getApplicationSupportDirectory();
+    String cacheDirPath = "${cacheDir.path}/ayah_cache";
+    await Directory(cacheDirPath).create(recursive: true);
+
+    List<String> audioFiles = [];
+    for (int i = 0; i < totalAyahs; i++) {
+      final surah = ayahs[i]['surah'];
+      final ayah = ayahs[i]['ayah'];
+      
+      String? filepath = await _downloadAudioIfNeeded(surah!, ayah!, cacheDirPath);
+      if (filepath == null) {
+        _showError("Failed to download all audio files.");
+        return;
+      }
+      audioFiles.add(filepath);
+
+      double progress = 0.1 + (0.7 * ((i + 1) / totalAyahs));
+      _updateStatus("Processed Ayah ${i + 1}/$totalAyahs", progress);
+    }
+
+    _updateStatus("Stitching files with FFmpeg...", 0.8);
+    
+    Directory downloadsDir = await _getDownloadsDirectory();
+    String outputFilename = "${downloadsDir.path}/page_$pageNumber.mp3";
+    String jsonFilename = "${downloadsDir.path}/page_$pageNumber.json";
+    
+    bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
+    
+    if (success) {
+      final metadata = {
+        'isRange': false,
+        'pageNumber': pageNumber,
+        'surahName': surahName,
+        'startAyah': startAyah,
+        'endAyah': endAyah,
+        'fileId': 'page_$pageNumber',
+      };
+      await File(jsonFilename).writeAsString(json.encode(metadata));
+
+      _updateStatus("Success! Saved to QuranDownloads.", 1.0);
+      setState(() {
+        _currentAudioPath = outputFilename;
+        _downloadedPages.removeWhere((p) => p['fileId'] == metadata['fileId']);
+        _downloadedPages.add(metadata);
+        _downloadedPages.sort((a, b) {
+          bool aIsRange = a['isRange'] ?? false;
+          bool bIsRange = b['isRange'] ?? false;
+          if (aIsRange == bIsRange) {
+            if (aIsRange) {
+              return (a['fileId'] as String? ?? '').compareTo(b['fileId'] as String? ?? '');
+            } else {
+              return (a['pageNumber'] as int? ?? 0).compareTo(b['pageNumber'] as int? ?? 0);
+            }
+          }
+          return aIsRange ? 1 : -1;
+        });
+      });
+      _playAudio();
+      _showSuccessDialog("Page $pageNumber successfully saved to:\n$outputFilename");
+    } else {
+      _showError("Failed during stitching process.");
+    }
+  }
+
+  Future<void> _processAyahRange(int surahNumber, int startAyah, int endAyah) async {
+    _updateStatus("Fetching Surah mapping from API...");
+    final surahResponse = await http.get(Uri.parse('https://api.alquran.cloud/v1/surah/$surahNumber'));
+    if (surahResponse.statusCode != 200) {
+      _showError("Failed to fetch surah data.");
+      return;
+    }
+    final surahData = json.decode(surahResponse.body)['data'];
+    final int totalAyahs = surahData['numberOfAyahs'];
+    final String surahName = surahData['name'];
+
+    if (startAyah < 1 || endAyah > totalAyahs || startAyah > endAyah) {
+      _showError("Invalid ayah range. Surah has $totalAyahs ayahs.");
+      return;
+    }
+
+    int rangeCount = endAyah - startAyah + 1;
+    _updateStatus("Found $rangeCount ayahs. Checking cache/downloading...", 0.1);
+
+    Directory cacheDir = await getApplicationSupportDirectory();
+    String cacheDirPath = "${cacheDir.path}/ayah_cache";
+    await Directory(cacheDirPath).create(recursive: true);
+
+    List<String> audioFiles = [];
+    for (int i = 0; i < rangeCount; i++) {
+      int currentAyah = startAyah + i;
+      String? filepath = await _downloadAudioIfNeeded(surahNumber, currentAyah, cacheDirPath);
+      if (filepath == null) {
+        _showError("Failed to download all audio files.");
+        return;
+      }
+      audioFiles.add(filepath);
+
+      double progress = 0.1 + (0.7 * ((i + 1) / rangeCount));
+      _updateStatus("Processed Ayah ${i + 1}/$rangeCount", progress);
+    }
+
+    _updateStatus("Stitching files with FFmpeg...", 0.8);
+    
+    Directory downloadsDir = await _getDownloadsDirectory();
+    String outputFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.mp3";
+    String jsonFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.json";
+    
+    bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
+    
+    if (success) {
+      final metadata = {
+        'isRange': true,
+        'pageNumber': null,
+        'surahName': surahName,
+        'startAyah': startAyah,
+        'endAyah': endAyah,
+        'fileId': 'range_${surahNumber}_${startAyah}_${endAyah}',
+      };
+      await File(jsonFilename).writeAsString(json.encode(metadata));
+
+      _updateStatus("Success! Saved to QuranDownloads.", 1.0);
+      setState(() {
+        _currentAudioPath = outputFilename;
+        _downloadedPages.removeWhere((p) => p['fileId'] == metadata['fileId']);
+        _downloadedPages.add(metadata);
+        _downloadedPages.sort((a, b) {
+          bool aIsRange = a['isRange'] ?? false;
+          bool bIsRange = b['isRange'] ?? false;
+          if (aIsRange == bIsRange) {
+            if (aIsRange) {
+              return (a['fileId'] as String? ?? '').compareTo(b['fileId'] as String? ?? '');
+            } else {
+              return (a['pageNumber'] as int? ?? 0).compareTo(b['pageNumber'] as int? ?? 0);
+            }
+          }
+          return aIsRange ? 1 : -1;
+        });
+      });
+      _playAudio();
+      _showSuccessDialog("Ayah range successfully saved to:\n$outputFilename");
+    } else {
+      _showError("Failed during stitching process.");
+    }
+  }
+
+  Future<Map<String, dynamic>> _getPageMapping(int pageNumber) async {
+    final url = Uri.parse(apiBaseUrl.replaceFirst("{}", pageNumber.toString()));
+    final response = await http.get(url);
+    
+    if (response.statusCode != 200) {
+      throw Exception("API Error");
+    }
+    
+    final data = json.decode(response.body);
+    List<Map<String, int>> mapping = [];
+    String surahName = "";
+    int startAyah = -1;
+    int endAyah = -1;
+    
+    final ayahs = data['data']['ayahs'];
+    if (ayahs.isNotEmpty) {
+      surahName = ayahs[0]['surah']['name']; // Arabic name
+      startAyah = ayahs[0]['numberInSurah'];
+      endAyah = ayahs.last['numberInSurah'];
+    }
+
+    for (var ayah in ayahs) {
+      mapping.add({
+        'surah': ayah['surah']['number'],
+        'ayah': ayah['numberInSurah']
+      });
+    }
+    return {
+      'mapping': mapping,
+      'surahName': surahName,
+      'startAyah': startAyah,
+      'endAyah': endAyah,
+    };
+  }
+
+  Future<String?> _downloadAudioIfNeeded(int surah, int ayah, String cacheDirPath) async {
+    String surahStr = surah.toString().padLeft(3, '0');
+    String ayahStr = ayah.toString().padLeft(3, '0');
+    String filename = "$surahStr$ayahStr.mp3";
+    String filepath = "$cacheDirPath/$filename";
+    
+    File file = File(filepath);
+    if (await file.exists()) {
+      return filepath;
+    }
+    
+    String urlStr = audioBaseUrl.replaceFirst("{surah}", surahStr).replaceFirst("{ayah}", ayahStr);
+    try {
+      final response = await http.get(Uri.parse(urlStr));
+      if (response.statusCode == 200) {
+        await file.writeAsBytes(response.bodyBytes);
+        return filepath;
+      }
+    } catch (e) {
+      debugPrint("Download error: $e");
+    }
+    return null;
+  }
+
+  Future<bool> _stitchAudios(List<String> audioFiles, String outputFilename, String cacheDirPath) async {
+    String listFilePath = "$cacheDirPath/inputs.txt";
+    File listFile = File(listFilePath);
+    
+    StringBuffer sb = StringBuffer();
+    for (String file in audioFiles) {
+      // FFmpeg requires quotes around paths if they have spaces, and forward slashes.
+      String safePath = file.replaceAll('\\', '/');
+      sb.writeln("file '$safePath'");
+    }
+    await listFile.writeAsString(sb.toString());
+    
+    String command = "-f concat -safe 0 -i '$listFilePath' -c copy -y '$outputFilename'";
+    
+    final session = await FFmpegKit.execute(command);
+    final returnCode = await session.getReturnCode();
+    
+    if (ReturnCode.isSuccess(returnCode)) {
+      return true;
+    } else {
+      final logs = await session.getAllLogsAsString();
+      debugPrint("FFmpeg Error: $logs");
+      return false;
+    }
+  }
+
+  Future<Directory> _getDownloadsDirectory() async {
+    Directory docsDir = await getApplicationDocumentsDirectory();
+    Directory quranDir = Directory("${docsDir.path}/QuranDownloads");
+    if (!await quranDir.exists()) {
+      await quranDir.create(recursive: true);
+    }
+    return quranDir;
+  }
+
+  Future<void> _loadDownloadedPages() async {
+    try {
+      Directory quranDir = await _getDownloadsDirectory();
+      List<Map<String, dynamic>> pages = [];
+      if (await quranDir.exists()) {
+        await for (var entity in quranDir.list()) {
+          if (entity is File && entity.path.endsWith('.mp3')) {
+            String filename = entity.uri.pathSegments.last;
+            if (filename.startsWith('page_') || filename.startsWith('range_')) {
+              String baseName = filename.substring(0, filename.length - 4);
+              File jsonFile = File("${quranDir.path}/$baseName.json");
+              if (await jsonFile.exists()) {
+                final jsonContent = await jsonFile.readAsString();
+                pages.add(json.decode(jsonContent));
+              } else {
+                if (baseName.startsWith('page_')) {
+                  int? pageNum = int.tryParse(baseName.substring(5));
+                  if (pageNum != null) {
+                    pages.add({
+                      'isRange': false,
+                      'pageNumber': pageNum,
+                      'surahName': 'غير معروف',
+                      'startAyah': 0,
+                      'endAyah': 0,
+                      'fileId': baseName,
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      pages.sort((a, b) {
+        bool aIsRange = a['isRange'] ?? false;
+        bool bIsRange = b['isRange'] ?? false;
+        if (aIsRange == bIsRange) {
+          if (aIsRange) {
+            return (a['fileId'] as String? ?? '').compareTo(b['fileId'] as String? ?? '');
+          } else {
+            return (a['pageNumber'] as int? ?? 0).compareTo(b['pageNumber'] as int? ?? 0);
+          }
+        }
+        return aIsRange ? 1 : -1;
+      });
+      if (mounted) {
+        setState(() {
+          _downloadedPages = pages;
+        });
+      }
+    } catch (e) {
+      debugPrint("Error loading downloaded pages: $e");
+    }
+  }
+
+  Future<void> _playAudio() async {
+    if (_currentAudioPath != null) {
+      final source = AudioSource.uri(
+        Uri.file(_currentAudioPath!),
+        tag: MediaItem(
+          id: _currentAudioPath!,
+          album: "القرآن الكريم",
+          title: "تلاوة القرآن", 
+        ),
+      );
+      await _audioPlayer.setAudioSource(source);
+      await _audioPlayer.play();
+    }
+  }
+
+  Future<void> _togglePlayPause() async {
+    if (_isPlaying) {
+      await _audioPlayer.pause();
+    } else {
+      await _audioPlayer.play();
+    }
+  }
+
+  Future<void> _toggleRepeat() async {
+    setState(() {
+      _isRepeat = !_isRepeat;
+    });
+    await _audioPlayer.setLoopMode(_isRepeat ? LoopMode.one : LoopMode.off);
+  }
+
+  String _formatDuration(Duration d) {
+    String twoDigits(int n) => n.toString().padLeft(2, "0");
+    String twoDigitMinutes = twoDigits(d.inMinutes.remainder(60));
+    String twoDigitSeconds = twoDigits(d.inSeconds.remainder(60));
+    if (d.inHours > 0) {
+      return "${twoDigits(d.inHours)}:$twoDigitMinutes:$twoDigitSeconds";
+    }
+    return "$twoDigitMinutes:$twoDigitSeconds";
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    _updateStatus("خطأ", 0.0);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message, textDirection: TextDirection.rtl), backgroundColor: Colors.red),
+    );
+  }
+
+  void _showSuccessDialog(String message) {
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (context) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          title: const Text("تم بنجاح 🎉"),
+          content: Text(message),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text("حسناً"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.all(24.0),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Icon(Icons.menu_book, size: 80, color: colorScheme.primary),
+              const SizedBox(height: 32),
+              
+              GlassCard(
+                padding: const EdgeInsets.all(4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _isPageMode = true),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            color: _isPageMode ? colorScheme.primaryContainer : Colors.transparent,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            "صفحة كاملة",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: _isPageMode ? colorScheme.onPrimaryContainer : colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: GestureDetector(
+                        onTap: () => setState(() => _isPageMode = false),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                          decoration: BoxDecoration(
+                            color: !_isPageMode ? colorScheme.primaryContainer : Colors.transparent,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            "نطاق آيات",
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontWeight: FontWeight.bold,
+                              color: !_isPageMode ? colorScheme.onPrimaryContainer : colorScheme.onSurface,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              
+              GlassCard(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  children: [
+                    if (_isPageMode) ...[
+                      TextField(
+                        controller: _pageController,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: "رقم الصفحة (1-604)",
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          prefixIcon: const Icon(Icons.numbers),
+                        ),
+                        enabled: !_isDownloading,
+                      ),
+                    ] else ...[
+                      DropdownMenu<int>(
+                        expandedInsets: EdgeInsets.zero,
+                        menuHeight: 300,
+                        enableFilter: true,
+                        requestFocusOnTap: true,
+                        label: const Text('اختر السورة'),
+                        leadingIcon: const Icon(Icons.search),
+                        onSelected: (int? surah) {
+                          setState(() {
+                            _selectedSurahNumber = surah;
+                          });
+                        },
+                        dropdownMenuEntries: List.generate(
+                          surahNames.length,
+                          (index) => DropdownMenuEntry<int>(
+                            value: index + 1,
+                            label: "${index + 1}. ${surahNames[index]}",
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _startAyahController,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                labelText: "من آية",
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              enabled: !_isDownloading,
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          Expanded(
+                            child: TextField(
+                              controller: _endAyahController,
+                              keyboardType: TextInputType.number,
+                              decoration: InputDecoration(
+                                labelText: "إلى آية",
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              enabled: !_isDownloading,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    if (_isDownloading) ...[
+                      LinearProgressIndicator(value: _progress),
+                      const SizedBox(height: 12),
+                    ],
+                    Text(
+                      _statusText,
+                      textAlign: TextAlign.center,
+                      style: textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton(
+                      onPressed: _isDownloading ? null : _startProcess,
+                      style: ElevatedButton.styleFrom(
+                        minimumSize: const Size(double.infinity, 50),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        textStyle: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                      ),
+                      child: const Text("تحميل"),
+                    ),
+                  ],
+                ),
+              ),
+
+              if (_currentAudioPath != null) ...[
+                const SizedBox(height: 32),
+                Text(
+                  "المشغل الصوتي",
+                  style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                GlassCard(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Text(_formatDuration(_position), style: textTheme.labelLarge),
+                          Expanded(
+                            child: SliderTheme(
+                              data: SliderThemeData(
+                                activeTrackColor: colorScheme.primaryContainer,
+                                inactiveTrackColor: colorScheme.surfaceContainerHighest,
+                                thumbColor: colorScheme.primaryContainer,
+                              ),
+                              child: Slider(
+                                value: _position.inSeconds.toDouble(),
+                                max: _duration.inSeconds.toDouble() > 0 ? _duration.inSeconds.toDouble() : 1.0,
+                                onChanged: (value) async {
+                                  final position = Duration(seconds: value.toInt());
+                                  await _audioPlayer.seek(position);
+                                },
+                              ),
+                            ),
+                          ),
+                          Text(_formatDuration(_duration), style: textTheme.labelLarge),
+                        ],
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          IconButton(
+                            icon: const Icon(Icons.repeat),
+                            color: _isRepeat ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                            onPressed: _toggleRepeat,
+                          ),
+                          const SizedBox(width: 16),
+                          IconButton.filled(
+                            iconSize: 48,
+                            icon: Icon(_isPlaying ? Icons.pause : Icons.play_arrow),
+                            onPressed: _togglePlayPause,
+                          ),
+                          const SizedBox(width: 48), // Balance the row
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              
+              if (_downloadedPages.isNotEmpty) ...[
+                const SizedBox(height: 32),
+                Text(
+                  "الصفحات المحملة",
+                  style: textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 16),
+                ListView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: _downloadedPages.length,
+                  itemBuilder: (context, index) {
+                    final page = _downloadedPages[index];
+                    final isRange = page['isRange'] ?? false;
+                    final surahName = page['surahName'];
+                    final startAyah = page['startAyah'];
+                    final endAyah = page['endAyah'];
+                    final fileId = page['fileId'];
+                    
+                    String title = isRange 
+                        ? "$surahName (آية $startAyah إلى $endAyah)" 
+                        : "$surahName ($startAyah-$endAyah) - صفحة ${page['pageNumber']}";
+
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 12.0),
+                      child: GlassCard(
+                        padding: const EdgeInsets.all(12),
+                        child: ListTile(
+                          title: Text(
+                            title,
+                            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                          trailing: Icon(Icons.play_circle_fill, color: colorScheme.primary, size: 32),
+                          onTap: () async {
+                            Directory dir = await _getDownloadsDirectory();
+                            String path = "${dir.path}/$fileId.mp3";
+                            setState(() {
+                              _currentAudioPath = path;
+                              _statusText = "جاهز لتشغيل $title";
+                            });
+                            _playAudio();
+                          },
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+              const SizedBox(height: 80),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -119,18 +119,21 @@ class AppTheme {
           fontWeight: FontWeight.w600,
           height: 48 / 40,
           color: AppColors.onSurface,
+            letterSpacing: -0.50
         ),
         headlineLarge: GoogleFonts.ibmPlexSansArabic(
           fontSize: 28,
           fontWeight: FontWeight.w600,
           height: 36 / 28,
           color: AppColors.onSurface,
+            letterSpacing: -0.50
         ),
         headlineMedium: GoogleFonts.ibmPlexSansArabic(
           fontSize: 22,
           fontWeight: FontWeight.w500,
           height: 28 / 22,
           color: AppColors.onSurface,
+            letterSpacing: -0.50
         ),
         bodyLarge: GoogleFonts.ibmPlexSansArabic(
           fontSize: 18,
@@ -144,18 +147,21 @@ class AppTheme {
           fontWeight: FontWeight.w400,
           height: 24 / 16,
           color: AppColors.onSurface,
+            letterSpacing: -0.50
         ),
         labelLarge: GoogleFonts.ibmPlexSansArabic(
           fontSize: 14,
           fontWeight: FontWeight.w500,
           height: 20 / 14,
           color: AppColors.onSurface,
+            letterSpacing: -0.50
         ),
         labelSmall: GoogleFonts.ibmPlexSansArabic(
           fontSize: 12,
           fontWeight: FontWeight.w600,
           height: 16 / 12,
           color: AppColors.onSurface,
+            letterSpacing: -0.50
         ),
       ),
       appBarTheme: AppBarTheme(
@@ -234,30 +240,35 @@ class AppTheme {
           fontWeight: FontWeight.w600,
           height: 48 / 40,
           color: AppDarkColors.onSurface,
+            letterSpacing: -0.50
         ),
         headlineLarge: GoogleFonts.ibmPlexSansArabic(
           fontSize: 28,
           fontWeight: FontWeight.w600,
           height: 36 / 28,
           color: AppDarkColors.onSurface,
+            letterSpacing: -0.50
         ),
         headlineMedium: GoogleFonts.ibmPlexSansArabic(
           fontSize: 22,
           fontWeight: FontWeight.w500,
           height: 28 / 22,
           color: AppDarkColors.onSurface,
+            letterSpacing: -0.50
         ),
         bodyLarge: GoogleFonts.ibmPlexSansArabic(
           fontSize: 18,
           fontWeight: FontWeight.w400,
           height: 28 / 18,
           color: AppDarkColors.onSurface,
+          letterSpacing: -0.50
         ),
         bodyMedium: GoogleFonts.ibmPlexSansArabic(
           fontSize: 16,
           fontWeight: FontWeight.w400,
           height: 24 / 16,
           color: AppDarkColors.onSurface,
+            letterSpacing: -0.50
         ),
         labelLarge: GoogleFonts.ibmPlexSansArabic(
           fontSize: 14,

@@ -473,6 +473,14 @@ class ChecklistProvider extends ChangeNotifier {
     _saveAll();
   }
 
+  void setAthkarCompleted(int index, bool completed) {
+    if (_athkar[index].isCompleted != completed) {
+      _athkar[index].isCompleted = completed;
+      notifyListeners();
+      _saveAll();
+    }
+  }
+
   void setBehaviorValue(int index, double value) {
     _behaviors[index].value = value;
     notifyListeners();
