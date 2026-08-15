@@ -5,6 +5,7 @@ import '../providers/user_provider.dart';
 import '../theme/app_theme.dart';
 import 'home_shell.dart';
 import 'welcome_info_screen.dart';
+import 'package:qcf_quran_plus/qcf_quran_plus.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -17,6 +18,8 @@ class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late AnimationController _controller;
   late Animation<double> _fadeAnimation;
+  double _fontProgress = 0.0;
+  bool _isExtractingFonts = true;
 
   @override
   void initState() {
@@ -33,7 +36,21 @@ class _SplashScreenState extends State<SplashScreen>
   }
 
   Future<void> _navigateToNext() async {
-    await Future.delayed(const Duration(seconds: 3));
+    await QcfFontLoader.setupFontsAtStartup(onProgress: (double progress) {
+      if (mounted) {
+        setState(() {
+          _fontProgress = progress;
+        });
+      }
+    });
+    
+    if (mounted) {
+      setState(() {
+        _isExtractingFonts = false;
+      });
+    }
+
+    await Future.delayed(const Duration(milliseconds: 500));
     if (!mounted) return;
 
     final userProvider = Provider.of<UserProvider>(context, listen: false);
@@ -82,6 +99,28 @@ class _SplashScreenState extends State<SplashScreen>
                   color: Colors.white.withOpacity(0.8),
                 ),
               ),
+              const SizedBox(height: 30),
+              if (_isExtractingFonts)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 50.0),
+                  child: Column(
+                    children: [
+                      LinearProgressIndicator(
+                        value: _fontProgress > 0 ? _fontProgress : null,
+                        backgroundColor: Colors.white.withOpacity(0.2),
+                        valueColor: const AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        'جاري تهيئة المصحف... ${(_fontProgress * 100).toInt()}%',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontFamily: "UthmanicHafs13",
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),

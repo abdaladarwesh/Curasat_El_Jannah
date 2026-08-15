@@ -1,9 +1,11 @@
+import 'dart:convert';
+import 'package:curasat_eljana/screens/quran_page.dart';
+import 'package:easy_container/easy_container.dart';
 import 'package:flutter/material.dart';
-import 'package:qcf_quran_lite/qcf_quran_lite.dart';
-import 'package:provider/provider.dart';
-import 'package:quran/quran.dart' as quran;
-import '../providers/ui_state_provider.dart';
-import 'mushaf_search_delegate.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_html/flutter_html.dart';
+import 'package:quran/quran.dart';
+import 'package:string_validator/string_validator.dart';
 
 class MushafScreen extends StatefulWidget {
   const MushafScreen({super.key});
@@ -13,146 +15,301 @@ class MushafScreen extends StatefulWidget {
 }
 
 class _MushafScreenState extends State<MushafScreen> {
-  final PageController _controller = PageController(initialPage: 0);
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  final List<HighlightVerse> _activeHighlights = [];
-  int _currentPage = 1;
+  TextEditingController _textEditingController = TextEditingController();
+  dynamic widgejsonData;
+  dynamic quarterjsonData;
+  bool isLoading = true;
+  dynamic filterdData;
+  String searchQuery = "";
+  List pageNumbers = [];
+  var ayahFilterd;
 
   @override
   void initState() {
     super.initState();
-    // Assuming page 1 is default
-    _currentPage = 1;
+    loadJsonAsset();
+  }
+
+  String stringToArabicIndicNumbers(String input) {
+    const englishDigits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+    const arabicIndicDigits = [
+      '٠', // 0
+      '١', // 1
+      '٢', // 2
+      '٣', // 3
+      '٤', // 4
+      '٥', // 5
+      '٦', // 6
+      '٧', // 7
+      '٨', // 8
+      '٩', // 9
+    ];
+
+    for (int i = 0; i < englishDigits.length; i++) {
+      input = input.replaceAll(englishDigits[i], arabicIndicDigits[i]);
+    }
+
+    return input;
+  }
+
+  Future<void> loadJsonAsset() async {
+    try {
+      final String jsonString = await rootBundle.loadString(
+        'assets/json/surahs.json',
+      );
+      var data = jsonDecode(jsonString);
+      final String jsonString2 = await rootBundle.loadString(
+        'assets/json/quarters.json',
+      );
+      var data2 = jsonDecode(jsonString2);
+      if (mounted) {
+        setState(() {
+          widgejsonData = data;
+          quarterjsonData = data2;
+          isLoading = false;
+          filterdData = data;
+        });
+      }
+    } catch (e) {
+      debugPrint("Error loading quran json: $e");
+    }
+  }
+
+  // A helper method to keep your code clean and reusable for the dividers
+  Widget _buildSectionHeader(String title) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          const Expanded(child: Divider(thickness: 1, color: Colors.grey)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(
+              title,
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+          ),
+          const Expanded(child: Divider(thickness: 1, color: Colors.grey)),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final uiState = context.watch<UiStateProvider>();
-
-    int surah = 1;
-    int juz = 1;
-    try {
-      final pageData = quran.getPageData(_currentPage);
-      if (pageData.isNotEmpty) {
-        surah = pageData.first['surah'] as int;
-        int firstVerse = pageData.first['start'] as int;
-        juz = quran.getJuzNumber(surah, firstVerse);
-      }
-    } catch (e) {
-      debugPrint("Error fetching page data: $e");
+    if (isLoading) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
-    return Directionality(
-      textDirection: TextDirection.rtl,
-      child: Scaffold(
-        key: _scaffoldKey,
-        body: Stack(
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
           children: [
-            SafeArea(
-              child: GestureDetector(
-                onTap: () {
-                  uiState.toggleOverlays();
+            // 1. SEARCH BAR (Fixed at the top)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 5, 16, 8),
+              child: TextField(
+                controller: _textEditingController,
+                textDirection: TextDirection.rtl,
+                onChanged: (value) {
+                  setState(() {
+                    searchQuery = value;
+                  });
+
+                  if (value.isEmpty) {
+                    filterdData = widgejsonData;
+                    pageNumbers.clear();
+                    ayahFilterd = null;
+                    setState(() {});
+                  } else {
+                    if (isInt(searchQuery) &&
+                        toInt(searchQuery) < 605 &&
+                        toInt(searchQuery) > 0) {
+                      pageNumbers.clear(); // Clear previous so it doesn't stack
+                      pageNumbers.add(toInt(searchQuery));
+                    } else {
+                      pageNumbers.clear();
+                    }
+
+                    if (searchQuery.length >= 2 || searchQuery.contains(" ")) {
+                      setState(() {
+                        ayahFilterd = searchWords(searchQuery);
+                        filterdData = widgejsonData.where((sura) {
+                          final suraName = getSurahNameArabic(sura['number']);
+                          return suraName.contains(searchQuery);
+                        }).toList();
+                      });
+                    }
+                  }
                 },
-                child: QuranPageView(
-                  pageController: _controller,
-                  highlights: _activeHighlights,
-                  ayahStyle: _currentPage <= 2 ?  QuranTextStyles.hafsStyle(height: 1.9, ) : QuranTextStyles.hafsStyle(height: 2, fontSize: 300),
-                  onTap: (surah, verse) {
-                    uiState.toggleOverlays();
-                  },
-                  onPageChanged: (pageNumber) {
-                    setState(() {
-                      _currentPage = pageNumber;
-                    });
-                  },
-                  onLongPress: (surahNumber, verseNumber) {
-                    // Handle verse selection or tafsir if needed in the future
-                  },
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: "ابحث",
+                  hintStyle: const TextStyle(color: Colors.grey),
+                  prefixIcon: const Icon(Icons.search, color: Colors.grey),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  filled: true,
+                  fillColor: Colors.grey[200],
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  suffixIcon: GestureDetector(
+                    onTap: () {
+                      _textEditingController.clear();
+                      setState(() {
+                        searchQuery = "";
+                        filterdData = widgejsonData;
+                        pageNumbers.clear();
+                        ayahFilterd = null;
+                      });
+                    },
+                    child: const Icon(Icons.close),
+                  ),
                 ),
               ),
             ),
-            // Header
-            AnimatedPositioned(
-              duration: const Duration(milliseconds: 300),
-              top: uiState.showOverlays ? 0 : -100,
-              left: 0,
-              right: 0,
-              curve: Curves.easeInOut,
-              child: Container(
-                padding: EdgeInsets.only(
-                  top: MediaQuery.of(context).padding.top + 8,
-                  bottom: 12,
-                  left: 16,
-                  right: 16,
-                ),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.95),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.05),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+
+            // 2. SCROLLABLE CONTENT (Everything scrolls together)
+            Expanded(
+              child: SingleChildScrollView(
+                child: Column(
                   children: [
-                    // Right side: Surah & Juz
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          "سورة ${quran.getSurahNameArabic(surah)}",
-                          style: TextStyle(
-                            fontFamily: 'Amiri',
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).colorScheme.onSurface,
-                          ),
-                        ),
-                        Text(
-                          "الجزء $juz",
-                          style: TextStyle(
-                            fontFamily: 'Amiri',
-                            fontSize: 14,
-                            color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ],
-                    ),
-                    // Center: Page number
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.3),
-                        borderRadius: BorderRadius.circular(20),
+                    // --- PAGES SECTION ---
+                    if (pageNumbers.isNotEmpty) ...[
+                      _buildSectionHeader("صفحة"),
+                      ListView.separated(
+                        physics: const NeverScrollableScrollPhysics(),
+                        shrinkWrap: true,
+                        itemCount: pageNumbers.length,
+                        itemBuilder: (context, index) {
+                          return Directionality(
+                            textDirection: TextDirection.rtl,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              child: Card(
+                                elevation: 0,
+                                child: ListTile(
+                                  leading: const Icon(Icons.book),
+                                  title: Text(
+                                    getSurahNameArabic(
+                                      getPageData(
+                                        pageNumbers[index],
+                                      )[0]['surah'],
+                                    ),
+                                  ),
+                                  subtitle: Text(
+                                    'صفحة: ${stringToArabicIndicNumbers(pageNumbers[index].toString())}',
+                                  ),
+                                  onTap: () {
+                                    print('Tapped page ${pageNumbers[index]}');
+                                  },
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                        separatorBuilder: (context, index) =>
+                            const SizedBox(height: 4),
                       ),
-                      child: Text(
-                        "ص $_currentPage",
-                        style: TextStyle(
-                          fontFamily: 'Amiri',
-                          fontWeight: FontWeight.bold,
-                          color: Theme.of(context).colorScheme.onPrimaryContainer,
-                        ),
+                    ],
+
+                    // --- SURAHS SECTION ---
+                    if (filterdData != null && filterdData.isNotEmpty) ...[
+                      // Only show the "Surahs" title if we are actively searching
+                      if (searchQuery.isNotEmpty) _buildSectionHeader("سور"),
+
+                      ListView.separated(
+                        physics: const NeverScrollableScrollPhysics(),
+                        shrinkWrap: true,
+                        itemCount: filterdData.length,
+                        itemBuilder: (context, index) {
+                          int surahNumber = filterdData[index]['number'];
+                          int ayahCount = getVerseCount(surahNumber);
+
+                          return Directionality(
+                            textDirection: TextDirection.rtl,
+                            child: ListTile(
+                              leading: CircleAvatar(
+                                child: Text(
+                                  stringToArabicIndicNumbers(
+                                    surahNumber.toString(),
+                                  ),
+                                ),
+                              ),
+                              title: Text(filterdData[index]['name']),
+                              subtitle: Text(
+                                'عدد الايات: ${stringToArabicIndicNumbers(ayahCount.toString())}',
+                              ),
+                            onTap: () async {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (context) => QuranViewPage(
+                                    shouldHighlightText: false,
+                                    highlightVerse: "",
+                                    jsonData: widgejsonData,
+                                    pageNumber: getPageNumber(surahNumber, 1),
+                                  ),
+                                ),
+                              );
+                            },
+                            ),
+                          );
+                        },
+                        separatorBuilder: (context, index) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 16),
+                            child: Divider(color: Color.fromARGB(45, 0, 0, 0)),
+                          );
+                        },
                       ),
-                    ),
-                    // Left side: Search
-                    IconButton(
-                      icon: const Icon(Icons.search),
-                      color: Theme.of(context).colorScheme.primary,
-                      onPressed: () {
-                        showSearch(
-                          context: context,
-                          delegate: MushafSearchDelegate(),
-                        ).then((result) {
-                          if (result != null && result is Map<String, dynamic>) {
-                            int targetPage = result['page'] as int;
-                            _controller.jumpToPage(targetPage - 1); // jumpToPage usually expects 0-indexed if using normal PageController, but QuranPageView might handle it differently.
-                          }
-                        });
-                      },
-                    ),
+                    ],
+
+                    // --- AYAHS SECTION ---
+                    if (ayahFilterd != null &&
+                        ayahFilterd['occurences'] > 0) ...[
+                      _buildSectionHeader("آيات"),
+                      ListView.separated(
+                        physics: const NeverScrollableScrollPhysics(),
+                        shrinkWrap: true,
+                        itemCount: ayahFilterd['occurences'] > 10
+                            ? 10
+                            : ayahFilterd['occurences'],
+                        itemBuilder: (context, index) {
+                          var ayahResult = ayahFilterd['result'][index];
+                          return Directionality(
+                            textDirection: TextDirection.rtl,
+                            child: ListTile(
+                              leading: const CircleAvatar(
+                                child: Icon(Icons.format_quote),
+                              ),
+                              title: Text(
+                                "سورة ${getSurahNameArabic(ayahResult['surah'])}",
+                              ),
+                              subtitle: Text(
+                                getVerse(
+                                  ayahResult['surah'],
+                                  ayahResult['verse'],
+                                ),
+                              ),
+                              onTap: () {
+                                print('Tapped Ayah');
+                              },
+                            ),
+                          );
+                        },
+                        separatorBuilder: (context, index) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 16),
+                            child: Divider(color: Color.fromARGB(45, 0, 0, 0)),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 20), // Bottom padding
+                    ],
                   ],
                 ),
               ),

@@ -3,6 +3,10 @@ import 'package:curasat_eljana/screens/welcome_setup_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:hijri/hijri_calendar.dart';
 import 'package:provider/provider.dart';
+
+// 1. ADDED IMPORT HERE
+import 'package:flutter_screenutil/flutter_screenutil.dart'; 
+
 import 'providers/user_provider.dart';
 import 'providers/checklist_provider.dart';
 import 'providers/achievement_provider.dart';
@@ -48,13 +52,25 @@ class CurasatApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final themeProvider = Provider.of<ThemeProvider>(context);
-    return MaterialApp(
-      title: 'كراسة الجنة',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme,
-      darkTheme: AppTheme.darkTheme,
-      themeMode: themeProvider.themeMode,
-      home: const SplashScreen(),
+    
+    // 2. WRAPPED MATERIAL APP IN SCREEN UTIL INIT
+    return ScreenUtilInit(
+      designSize: const Size(360, 690), // Change this size to match your UI design draft (e.g., Figma)
+      minTextAdapt: true,
+      splitScreenMode: true,
+      builder: (context, child) {
+        return MaterialApp(
+          title: 'كراسة الجنة',
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.lightTheme,
+          darkTheme: AppTheme.darkTheme,
+          themeMode: themeProvider.themeMode,
+          // 3. SET HOME TO CHILD
+          home: child, 
+        );
+      },
+      // 4. PASSED SPLASH SCREEN AS CHILD
+      child: const SplashScreen(), 
     );
   }
 }
