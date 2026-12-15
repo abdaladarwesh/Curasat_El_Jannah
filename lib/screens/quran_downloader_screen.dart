@@ -9,6 +9,7 @@ import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:quran/quran.dart';
 import '../widgets/glass_card.dart';
 
 class QuranDownloaderScreen extends StatefulWidget {
@@ -43,7 +44,6 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   double _progress = 0.0;
   String _statusText = "Ready to download";
 
-  final String apiBaseUrl = "https://api.alquran.cloud/v1/page/{}/quran-uthmani";
   final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
 
   final AudioPlayer _audioPlayer = AudioPlayer();
@@ -179,8 +179,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   }
 
   Future<void> _processPage(int pageNumber) async {
-    _updateStatus("Fetching page mapping from API...");
-    final pageData = await _getPageMapping(pageNumber);
+    _updateStatus("Reading page data...");
+    final pageData = _getPageMapping(pageNumber);
     final ayahs = pageData['mapping'] as List<Map<String, int>>;
     final surahName = pageData['surahName'] as String;
     final startAyah = pageData['startAyah'] as int;
@@ -259,15 +259,9 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   }
 
   Future<void> _processAyahRange(int surahNumber, int startAyah, int endAyah) async {
-    _updateStatus("Fetching Surah mapping from API...");
-    final surahResponse = await http.get(Uri.parse('https://api.alquran.cloud/v1/surah/$surahNumber'));
-    if (surahResponse.statusCode != 200) {
-      _showError("Failed to fetch surah data.");
-      return;
-    }
-    final surahData = json.decode(surahResponse.body)['data'];
-    final int totalAyahs = surahData['numberOfAyahs'];
-    final String surahName = surahData['name'];
+    _updateStatus("Reading surah data...");
+    final int totalAyahs = getVerseCount(surahNumber);
+    final String surahName = getSurahNameArabic(surahNumber);
 
     if (startAyah < 1 || endAyah > totalAyahs || startAyah > endAyah) {
       _showError("Invalid ayah range. Surah has $totalAyahs ayahs.");
@@ -339,38 +333,26 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     }
   }
 
-  Future<Map<String, dynamic>> _getPageMapping(int pageNumber) async {
-    final url = Uri.parse(apiBaseUrl.replaceFirst("{}", pageNumber.toString()));
-    final response = await http.get(url);
-    
-    if (response.statusCode != 200) {
-      throw Exception("API Error");
+  /// Page to ayah mapping taken from the bundled `quran` package, so the
+  /// metadata no longer needs a network round trip before the audio downloads.
+  Map<String, dynamic> _getPageMapping(int pageNumber) {
+    final pageData = getPageData(pageNumber);
+    final mapping = <Map<String, int>>[];
+    for (final entry in pageData) {
+      final surah = entry['surah'] as int;
+      final start = entry['start'] as int;
+      final end = entry['end'] as int;
+      for (int ayah = start; ayah <= end; ayah++) {
+        mapping.add({'surah': surah, 'ayah': ayah});
+      }
     }
-    
-    final data = json.decode(response.body);
-    List<Map<String, int>> mapping = [];
-    String surahName = "";
-    int startAyah = -1;
-    int endAyah = -1;
-    
-    final ayahs = data['data']['ayahs'];
-    if (ayahs.isNotEmpty) {
-      surahName = ayahs[0]['surah']['name']; // Arabic name
-      startAyah = ayahs[0]['numberInSurah'];
-      endAyah = ayahs.last['numberInSurah'];
-    }
-
-    for (var ayah in ayahs) {
-      mapping.add({
-        'surah': ayah['surah']['number'],
-        'ayah': ayah['numberInSurah']
-      });
-    }
+    final first = pageData.first;
+    final last = pageData.last;
     return {
       'mapping': mapping,
-      'surahName': surahName,
-      'startAyah': startAyah,
-      'endAyah': endAyah,
+      'surahName': getSurahNameArabic(first['surah'] as int),
+      'startAyah': first['start'] as int,
+      'endAyah': last['end'] as int,
     };
   }
 
