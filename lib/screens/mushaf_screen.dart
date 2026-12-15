@@ -17,10 +17,11 @@ class MushafScreen extends StatefulWidget {
 }
 
 class _MushafScreenState extends State<MushafScreen> {
-  TextEditingController _textEditingController = TextEditingController();
+  final TextEditingController _textEditingController = TextEditingController();
   dynamic widgejsonData;
   dynamic quarterjsonData;
   bool isLoading = true;
+  String? loadError;
   dynamic filterdData;
   String searchQuery = "";
   List pageNumbers = [];
@@ -56,6 +57,12 @@ class _MushafScreenState extends State<MushafScreen> {
   }
 
   Future<void> loadJsonAsset() async {
+    if (loadError != null && mounted) {
+      setState(() {
+        loadError = null;
+        isLoading = true;
+      });
+    }
     try {
       final String jsonString = await rootBundle.loadString(
         'assets/json/surahs.json',
@@ -75,7 +82,20 @@ class _MushafScreenState extends State<MushafScreen> {
       }
     } catch (e) {
       debugPrint("Error loading quran json: $e");
+      if (mounted) {
+        setState(() {
+          loadError = 'تعذر تحميل بيانات المصحف.';
+          isLoading = false;
+        });
+      }
     }
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _textEditingController.dispose();
+    super.dispose();
   }
 
   /// The ayah scan walks the whole Quran, so it runs in a background isolate
@@ -140,6 +160,27 @@ class _MushafScreenState extends State<MushafScreen> {
   Widget build(BuildContext context) {
     if (isLoading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    if (loadError != null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(loadError!, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                TextButton(
+                  onPressed: loadJsonAsset,
+                  child: const Text('إعادة المحاولة'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
     }
 
     return Scaffold(
