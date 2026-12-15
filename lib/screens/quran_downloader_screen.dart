@@ -37,6 +37,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
 
   bool _isPageMode = true;
   int? _selectedSurahNumber;
+  int? _pageModeSurah;
+  int? _pageInSurah;
   final TextEditingController _startAyahController = TextEditingController();
   final TextEditingController _endAyahController = TextEditingController();
   final TextEditingController _pageController = TextEditingController();
@@ -88,6 +90,31 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     _endAyahController.dispose();
     _audioPlayer.dispose();
     super.dispose();
+  }
+
+  /// The mushaf pages that hold the selected surah, each labelled with the ayah
+  /// range of that surah on the page, so the page can be picked by surah
+  /// instead of by mushaf page number.
+  List<DropdownMenuEntry<int>> _pagesOfSelectedSurah() {
+    final surah = _pageModeSurah;
+    if (surah == null) return const [];
+    final entries = <DropdownMenuEntry<int>>[];
+    var position = 0;
+    for (final page in getSurahPages(surah)) {
+      position++;
+      final onPage = getPageData(
+        page,
+      ).where((entry) => entry['surah'] == surah).toList();
+      final start = onPage.first['start'] as int;
+      final end = onPage.last['end'] as int;
+      entries.add(
+        DropdownMenuEntry<int>(
+          value: page,
+          label: 'صفحة $position (آية $start إلى $end)',
+        ),
+      );
+    }
+    return entries;
   }
 
   void _updateStatus(String status, [double? progress]) {
@@ -609,11 +636,55 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
                 child: Column(
                   children: [
                     if (_isPageMode) ...[
+                      DropdownMenu<int>(
+                        expandedInsets: EdgeInsets.zero,
+                        menuHeight: 300,
+                        enableFilter: true,
+                        requestFocusOnTap: true,
+                        label: const Text('اختر السورة'),
+                        leadingIcon: const Icon(Icons.search),
+                        onSelected: (int? surah) {
+                          setState(() {
+                            _pageModeSurah = surah;
+                            _pageInSurah = null;
+                          });
+                        },
+                        dropdownMenuEntries: List.generate(
+                          surahNames.length,
+                          (index) => DropdownMenuEntry<int>(
+                            value: index + 1,
+                            label: "${index + 1}. ${surahNames[index]}",
+                          ),
+                        ),
+                      ),
+                      if (_pageModeSurah != null) ...[
+                        const SizedBox(height: 16),
+                        DropdownMenu<int>(
+                          key: ValueKey('pages_of_$_pageModeSurah'),
+                          expandedInsets: EdgeInsets.zero,
+                          menuHeight: 300,
+                          label: Text(
+                            'صفحة من ${surahNames[_pageModeSurah! - 1]}',
+                          ),
+                          onSelected: (int? page) {
+                            if (page == null) return;
+                            setState(() {
+                              _pageInSurah = page;
+                              _pageController.text = '$page';
+                            });
+                          },
+                          dropdownMenuEntries: _pagesOfSelectedSurah(),
+                        ),
+                      ],
+                      const SizedBox(height: 16),
                       TextField(
                         controller: _pageController,
                         keyboardType: TextInputType.number,
                         decoration: InputDecoration(
                           labelText: "رقم الصفحة (1-604)",
+                          helperText: _pageInSurah == null
+                              ? "اختر السورة والصفحة، أو اكتب رقم الصفحة مباشرة"
+                              : null,
                           border: OutlineInputBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
