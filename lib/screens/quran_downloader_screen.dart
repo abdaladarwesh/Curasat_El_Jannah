@@ -759,8 +759,19 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           IconButton(
-                            icon: const Icon(Icons.repeat),
-                            color: _isRepeat ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                            icon: const Icon(Icons.repeat, size: 26),
+                            tooltip: _isRepeat
+                                ? 'إيقاف التكرار'
+                                : 'تكرار المقطع',
+                            color: _isRepeat
+                                ? colorScheme.onSecondaryContainer
+                                : colorScheme.onSurfaceVariant,
+                            style: IconButton.styleFrom(
+                              backgroundColor: _isRepeat
+                                  ? colorScheme.secondaryContainer
+                                  : colorScheme.surfaceContainerHighest,
+                              minimumSize: const Size(48, 48),
+                            ),
                             onPressed: _toggleRepeat,
                           ),
                           const SizedBox(width: 16),
