@@ -158,6 +158,63 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
         : '$basePath/$_reciterFolder';
   }
 
+  /// The page and ayah-range tags for a downloaded item. Both come from the
+  /// local quran data, so the list never waits on the network to describe
+  /// what is already on disk.
+  List<String> _tagsFor(Map<String, dynamic> item) {
+    final tags = <String>[];
+
+    if (item['isRange'] != true) {
+      final pageNumber = item['pageNumber'] as int?;
+      if (pageNumber == null) return tags;
+      tags.add('صفحة $pageNumber');
+      try {
+        final segments = getPageData(pageNumber);
+        for (final segment in segments) {
+          final start = segment['start'] as int;
+          final end = segment['end'] as int;
+          final name = getSurahNameArabic(segment['surah'] as int);
+          tags.add(
+            segments.length > 1 ? '$name: آية $start-$end' : 'آية $start-$end',
+          );
+        }
+      } catch (e) {
+        debugPrint("Page tag error: $e");
+      }
+      return tags;
+    }
+
+    final surahNumber = _surahNumberOf(item);
+    final start = item['startAyah'] as int? ?? 0;
+    final end = item['endAyah'] as int? ?? 0;
+    if (surahNumber == null || start < 1 || end < start) return tags;
+
+    try {
+      final firstPage = getPageNumber(surahNumber, start);
+      final lastPage = getPageNumber(surahNumber, end);
+      tags.add(
+        firstPage == lastPage ? 'صفحة $firstPage' : 'صفحات $firstPage-$lastPage',
+      );
+      tags.add('آية $start-$end');
+    } catch (e) {
+      debugPrint("Range tag error: $e");
+    }
+    return tags;
+  }
+
+  /// Items saved before the surah number was stored keep it in their file id,
+  /// as `range_<surah>_<start>_<end>`.
+  int? _surahNumberOf(Map<String, dynamic> item) {
+    final stored = item['surahNumber'];
+    if (stored is int) return stored;
+    final fileId = item['fileId'] as String? ?? '';
+    if (fileId.startsWith('range_')) {
+      final parts = fileId.split('_');
+      if (parts.length >= 4) return int.tryParse(parts[1]);
+    }
+    return null;
+  }
+
   void _updateStatus(String status, [double? progress]) {
     if (!mounted) return;
     setState(() {
@@ -250,6 +307,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     _updateStatus("Reading page data...");
     final pageData = _getPageMapping(pageNumber);
     final ayahs = pageData['mapping'] as List<Map<String, int>>;
+    final surahNumber = pageData['surahNumber'] as int;
     final surahName = pageData['surahName'] as String;
     final startAyah = pageData['startAyah'] as int;
     final endAyah = pageData['endAyah'] as int;
@@ -297,6 +355,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
       final metadata = {
         'isRange': false,
         'pageNumber': pageNumber,
+        'surahNumber': surahNumber,
         'surahName': surahName,
         'startAyah': startAyah,
         'endAyah': endAyah,
@@ -375,6 +434,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
       final metadata = {
         'isRange': true,
         'pageNumber': null,
+        'surahNumber': surahNumber,
         'surahName': surahName,
         'startAyah': startAyah,
         'endAyah': endAyah,
@@ -424,6 +484,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     final last = pageData.last;
     return {
       'mapping': mapping,
+      'surahNumber': first['surah'] as int,
       'surahName': getSurahNameArabic(first['surah'] as int),
       'startAyah': first['start'] as int,
       'endAyah': last['end'] as int,
@@ -938,16 +999,10 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: _downloadedPages.length,
                   itemBuilder: (context, index) {
-                    final page = _downloadedPages[index];
-                    final isRange = page['isRange'] ?? false;
-                    final surahName = page['surahName'];
-                    final startAyah = page['startAyah'];
-                    final endAyah = page['endAyah'];
-                    final fileId = page['fileId'];
-                    
-                    String title = isRange 
-                        ? "$surahName (آية $startAyah إلى $endAyah)" 
-                        : "$surahName ($startAyah-$endAyah) - صفحة ${page['pageNumber']}";
+                    final item = _downloadedPages[index];
+                    final surahName =
+                        item['surahName'] as String? ?? 'غير معروف';
+                    final fileId = item['fileId'];
 
                     return Padding(
                       padding: const EdgeInsets.only(bottom: 12.0),
@@ -955,16 +1010,33 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
                         padding: const EdgeInsets.all(12),
                         child: ListTile(
                           title: Text(
-                            title,
-                            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                            surahName,
+                            style: textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
-                          trailing: Icon(Icons.play_circle_fill, color: colorScheme.primary, size: 32),
+                          subtitle: Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final tag in _tagsFor(item))
+                                  _TagChip(label: tag),
+                              ],
+                            ),
+                          ),
+                          trailing: Icon(
+                            Icons.play_circle_fill,
+                            color: colorScheme.primary,
+                            size: 32,
+                          ),
                           onTap: () async {
                             Directory dir = await _getDownloadsDirectory();
                             String path = "${dir.path}/$fileId.mp3";
                             setState(() {
                               _currentAudioPath = path;
-                              _statusText = "جاهز لتشغيل $title";
+                              _statusText = "جاهز لتشغيل $surahName";
                             });
                             _playAudio();
                           },
@@ -977,6 +1049,36 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
               const SizedBox(height: 80),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+/// A small pill showing which page and ayah range a download covers.
+class _TagChip extends StatelessWidget {
+  final String label;
+
+  const _TagChip({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: colorScheme.secondaryContainer.withValues(alpha: 0.35),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: colorScheme.secondary.withValues(alpha: 0.25),
+        ),
+      ),
+      child: Text(
+        label,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: colorScheme.onSurface,
+          fontWeight: FontWeight.w600,
         ),
       ),
     );
