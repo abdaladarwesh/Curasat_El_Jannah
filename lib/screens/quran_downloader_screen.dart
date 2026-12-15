@@ -11,6 +11,8 @@ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:quran/quran.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/reciter.dart';
 import '../widgets/glass_card.dart';
 
 class QuranDownloaderScreen extends StatefulWidget {
@@ -47,7 +49,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   double _progress = 0.0;
   String _statusText = "Ready to download";
 
-  final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
+  String _reciterFolder = kDefaultReciterFolder;
 
   final AudioPlayer _audioPlayer = AudioPlayer();
   final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
@@ -61,6 +63,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   @override
   void initState() {
     super.initState();
+    _loadReciter();
     _loadDownloadedPages();
     _playerSubscriptions.add(
       _audioPlayer.playerStateStream.listen((state) {
@@ -127,6 +130,32 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
       );
     }
     return entries;
+  }
+
+  Future<void> _loadReciter() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    final reciter = reciterForFolder(prefs.getString('reciter_folder'));
+    if (reciter.folder != _reciterFolder) {
+      setState(() => _reciterFolder = reciter.folder);
+    }
+  }
+
+  Future<void> _setReciter(String folder) async {
+    if (folder == _reciterFolder) return;
+    setState(() => _reciterFolder = folder);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('reciter_folder', folder);
+  }
+
+  /// The default reciter keeps the flat `ayah_cache/` folder that earlier
+  /// versions wrote, so audio already on disk is still found and never
+  /// downloaded again. Every other reciter gets its own subfolder, so
+  /// switching reciter never plays another reciter's audio.
+  String _cacheDirFor(String basePath) {
+    return _reciterFolder == kDefaultReciterFolder
+        ? basePath
+        : '$basePath/$_reciterFolder';
   }
 
   void _updateStatus(String status, [double? progress]) {
@@ -235,7 +264,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
 
     Directory cacheDir = await getApplicationSupportDirectory();
     if (!mounted) return;
-    String cacheDirPath = "${cacheDir.path}/ayah_cache";
+    final cacheDirPath = _cacheDirFor("${cacheDir.path}/ayah_cache");
     await Directory(cacheDirPath).create(recursive: true);
 
     List<String> audioFiles = [];
@@ -315,7 +344,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
 
     Directory cacheDir = await getApplicationSupportDirectory();
     if (!mounted) return;
-    String cacheDirPath = "${cacheDir.path}/ayah_cache";
+    final cacheDirPath = _cacheDirFor("${cacheDir.path}/ayah_cache");
     await Directory(cacheDirPath).create(recursive: true);
 
     List<String> audioFiles = [];
@@ -412,7 +441,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
       return filepath;
     }
     
-    String urlStr = audioBaseUrl.replaceFirst("{surah}", surahStr).replaceFirst("{ayah}", ayahStr);
+    final urlStr =
+        'https://everyayah.com/data/$_reciterFolder/$surahStr$ayahStr.mp3';
     try {
       final response = await http.get(Uri.parse(urlStr));
       if (response.statusCode == 200) {
@@ -610,7 +640,32 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
             children: [
               Icon(Icons.menu_book, size: 80, color: colorScheme.primary),
               const SizedBox(height: 32),
-              
+
+              GlassCard(
+                padding: const EdgeInsets.all(16),
+                child: DropdownMenu<String>(
+                  key: ValueKey('reciter_$_reciterFolder'),
+                  expandedInsets: EdgeInsets.zero,
+                  menuHeight: 320,
+                  enableFilter: true,
+                  requestFocusOnTap: true,
+                  label: const Text('القارئ'),
+                  leadingIcon: const Icon(Icons.record_voice_over_outlined),
+                  initialSelection: _reciterFolder,
+                  onSelected: (folder) {
+                    if (folder != null) _setReciter(folder);
+                  },
+                  dropdownMenuEntries: [
+                    for (final reciter in kReciters)
+                      DropdownMenuEntry<String>(
+                        value: reciter.folder,
+                        label: reciter.arabicName,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+
               GlassCard(
                 padding: const EdgeInsets.all(4),
                 child: Row(
