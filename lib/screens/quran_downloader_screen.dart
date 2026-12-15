@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
-import 'package:permission_handler/permission_handler.dart';
 import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new/return_code.dart';
 import 'package:just_audio/just_audio.dart';
@@ -223,19 +222,6 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
         _progress = progress;
       }
     });
-  }
-
-  Future<bool> _requestPermissions() async {
-    if (Platform.isAndroid) {
-      if (await Permission.manageExternalStorage.request().isGranted) {
-        return true;
-      }
-      if (await Permission.storage.request().isGranted) {
-        return true;
-      }
-      return false;
-    }
-    return true; // iOS handles permissions differently, but we'll assume true for this scope
   }
 
   Future<void> _startProcess() async {
