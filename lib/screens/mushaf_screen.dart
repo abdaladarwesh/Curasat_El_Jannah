@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:curasat_eljana/screens/quran_page.dart';
+import 'package:flutter/foundation.dart';
 import 'package:easy_container/easy_container.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +25,7 @@ class _MushafScreenState extends State<MushafScreen> {
   String searchQuery = "";
   List pageNumbers = [];
   var ayahFilterd;
+  Timer? _searchDebounce;
 
   @override
   void initState() {
@@ -75,6 +78,44 @@ class _MushafScreenState extends State<MushafScreen> {
     }
   }
 
+  /// The ayah scan walks the whole Quran, so it runs in a background isolate
+  /// and only after the typing pauses. Before this it ran on the main isolate
+  /// inside setState on every keystroke.
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+
+    if (value.isEmpty) {
+      setState(() {
+        searchQuery = '';
+        filterdData = widgejsonData;
+        pageNumbers.clear();
+        ayahFilterd = null;
+      });
+      return;
+    }
+
+    setState(() {
+      searchQuery = value;
+      pageNumbers.clear();
+      if (isInt(value) && toInt(value) > 0 && toInt(value) < 605) {
+        pageNumbers.add(toInt(value));
+      }
+    });
+
+    if (value.length < 2 && !value.contains(' ')) return;
+
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () async {
+      final result = await compute(searchWords, value);
+      if (!mounted || searchQuery != value) return;
+      setState(() {
+        ayahFilterd = result;
+        filterdData = widgejsonData.where((sura) {
+          return getSurahNameArabic(sura['number']).contains(value);
+        }).toList();
+      });
+    });
+  }
+
   // A helper method to keep your code clean and reusable for the dividers
   Widget _buildSectionHeader(String title) {
     return Padding(
@@ -111,37 +152,7 @@ class _MushafScreenState extends State<MushafScreen> {
               child: TextField(
                 controller: _textEditingController,
                 textDirection: TextDirection.rtl,
-                onChanged: (value) {
-                  setState(() {
-                    searchQuery = value;
-                  });
-
-                  if (value.isEmpty) {
-                    filterdData = widgejsonData;
-                    pageNumbers.clear();
-                    ayahFilterd = null;
-                    setState(() {});
-                  } else {
-                    if (isInt(searchQuery) &&
-                        toInt(searchQuery) < 605 &&
-                        toInt(searchQuery) > 0) {
-                      pageNumbers.clear(); // Clear previous so it doesn't stack
-                      pageNumbers.add(toInt(searchQuery));
-                    } else {
-                      pageNumbers.clear();
-                    }
-
-                    if (searchQuery.length >= 2 || searchQuery.contains(" ")) {
-                      setState(() {
-                        ayahFilterd = searchWords(searchQuery);
-                        filterdData = widgejsonData.where((sura) {
-                          final suraName = getSurahNameArabic(sura['number']);
-                          return suraName.contains(searchQuery);
-                        }).toList();
-                      });
-                    }
-                  }
-                },
+                onChanged: _onSearchChanged,
                 textInputAction: TextInputAction.search,
                 decoration: InputDecoration(
                   hintText: "ابحث",
