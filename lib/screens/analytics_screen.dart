@@ -432,7 +432,6 @@ class _PrayerLocationCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final total = checklist.prayers.where((p) => p.isCompleted).length;
-    print(total);
     final mosquePercent = total > 0
         ? ((checklist.mosquePrayers / total) * 100).round()
         : 0;

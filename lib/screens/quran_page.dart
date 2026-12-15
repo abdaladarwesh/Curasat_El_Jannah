@@ -57,7 +57,7 @@ class _QuranViewPageState extends State<QuranViewPage> {
           pageController: _pageController,
           onTap: (surahNumber, verseNumber, wordIndex, word) {
             // Handle tap here
-            print('Tapped on Ayah: Surah $surahNumber, Ayah $verseNumber, Word Index $wordIndex, Text: $word');
+            debugPrint('Tapped on Ayah: Surah $surahNumber, Ayah $verseNumber, Word Index $wordIndex, Text: $word');
           },
           
           isDarkMode: Theme.of(context).brightness == Brightness.dark,
@@ -76,7 +76,7 @@ class _QuranViewPageState extends State<QuranViewPage> {
             });
           },
           onLongPress: (surahNumber, verseNumber, details) {
-            print("Long pressed Surah: $surahNumber, Verse: $verseNumber");
+            debugPrint("Long pressed Surah: $surahNumber, Verse: $verseNumber");
           },
         ),
       ),

@@ -256,7 +256,7 @@ class _MushafScreenState extends State<MushafScreen> {
                                     'صفحة: ${stringToArabicIndicNumbers(pageNumbers[index].toString())}',
                                   ),
                                   onTap: () {
-                                    print('Tapped page ${pageNumbers[index]}');
+                                    debugPrint('Tapped page ${pageNumbers[index]}');
                                   },
                                 ),
                               ),
@@ -348,7 +348,7 @@ class _MushafScreenState extends State<MushafScreen> {
                                 ),
                               ),
                               onTap: () {
-                                print('Tapped Ayah');
+                                debugPrint('Tapped Ayah');
                               },
                             ),
                           );
