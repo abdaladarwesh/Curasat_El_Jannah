@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -49,6 +50,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
 
   final AudioPlayer _audioPlayer = AudioPlayer();
+  final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
   bool _isPlaying = false;
   bool _isRepeat = false;
   Duration _duration = Duration.zero;
@@ -60,31 +62,41 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   void initState() {
     super.initState();
     _loadDownloadedPages();
-    _audioPlayer.playerStateStream.listen((state) {
-      if (mounted) {
-        setState(() {
-          _isPlaying = state.playing;
-        });
-      }
-    });
-    _audioPlayer.durationStream.listen((newDuration) {
-      if (mounted) {
-        setState(() {
-          _duration = newDuration ?? Duration.zero;
-        });
-      }
-    });
-    _audioPlayer.positionStream.listen((newPosition) {
-      if (mounted) {
-        setState(() {
-          _position = newPosition;
-        });
-      }
-    });
+    _playerSubscriptions.add(
+      _audioPlayer.playerStateStream.listen((state) {
+        if (mounted) {
+          setState(() {
+            _isPlaying = state.playing;
+          });
+        }
+      }),
+    );
+    _playerSubscriptions.add(
+      _audioPlayer.durationStream.listen((newDuration) {
+        if (mounted) {
+          setState(() {
+            _duration = newDuration ?? Duration.zero;
+          });
+        }
+      }),
+    );
+    _playerSubscriptions.add(
+      _audioPlayer.positionStream.listen((newPosition) {
+        if (mounted) {
+          setState(() {
+            _position = newPosition;
+          });
+        }
+      }),
+    );
   }
 
   @override
   void dispose() {
+    for (final subscription in _playerSubscriptions) {
+      subscription.cancel();
+    }
+    _playerSubscriptions.clear();
     _pageController.dispose();
     _startAyahController.dispose();
     _endAyahController.dispose();
@@ -222,6 +234,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     _updateStatus("Found $totalAyahs ayahs. Checking cache/downloading...", 0.1);
 
     Directory cacheDir = await getApplicationSupportDirectory();
+    if (!mounted) return;
     String cacheDirPath = "${cacheDir.path}/ayah_cache";
     await Directory(cacheDirPath).create(recursive: true);
 
@@ -244,11 +257,13 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     _updateStatus("Stitching files with FFmpeg...", 0.8);
     
     Directory downloadsDir = await _getDownloadsDirectory();
+    if (!mounted) return;
     String outputFilename = "${downloadsDir.path}/page_$pageNumber.mp3";
     String jsonFilename = "${downloadsDir.path}/page_$pageNumber.json";
     
     bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
-    
+    if (!mounted) return;
+
     if (success) {
       final metadata = {
         'isRange': false,
@@ -299,6 +314,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     _updateStatus("Found $rangeCount ayahs. Checking cache/downloading...", 0.1);
 
     Directory cacheDir = await getApplicationSupportDirectory();
+    if (!mounted) return;
     String cacheDirPath = "${cacheDir.path}/ayah_cache";
     await Directory(cacheDirPath).create(recursive: true);
 
@@ -319,11 +335,13 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
     _updateStatus("Stitching files with FFmpeg...", 0.8);
     
     Directory downloadsDir = await _getDownloadsDirectory();
+    if (!mounted) return;
     String outputFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.mp3";
     String jsonFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.json";
     
     bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
-    
+    if (!mounted) return;
+
     if (success) {
       final metadata = {
         'isRange': true,
@@ -498,17 +516,28 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
   }
 
   Future<void> _playAudio() async {
-    if (_currentAudioPath != null) {
+    final path = _currentAudioPath;
+    if (path == null) return;
+
+    if (!await File(path).exists()) {
+      _showError("الملف الصوتي غير موجود، يرجى تحميله مرة أخرى.");
+      return;
+    }
+
+    try {
       final source = AudioSource.uri(
-        Uri.file(_currentAudioPath!),
+        Uri.file(path),
         tag: MediaItem(
-          id: _currentAudioPath!,
+          id: path,
           album: "القرآن الكريم",
-          title: "تلاوة القرآن", 
+          title: "تلاوة القرآن",
         ),
       );
       await _audioPlayer.setAudioSource(source);
       await _audioPlayer.play();
+    } catch (e) {
+      debugPrint("Playback error: $e");
+      _showError("تعذر تشغيل الملف الصوتي.");
     }
   }
 
