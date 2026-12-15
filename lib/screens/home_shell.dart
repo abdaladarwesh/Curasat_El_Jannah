@@ -91,9 +91,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final checklistProvider = context.watch<ChecklistProvider>();
+    // Only the selected tab is needed here, so a prayer toggle or a slider
+    // drag no longer rebuilds the whole shell.
+    final currentIndex = context.select<ChecklistProvider, int>(
+      (provider) => provider.currentTabIndex,
+    );
     final uiState = context.watch<UiStateProvider>();
-    final currentIndex = checklistProvider.currentTabIndex;
     _openedTabs.add(currentIndex);
 
     // Determine if the app bar should be shown
@@ -177,11 +180,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     final isActive = currentIndex == index;
                     return GestureDetector(
                       onTap: () {
+                        final provider = context.read<ChecklistProvider>();
                         if (index == 0 && currentIndex != index) {
-                          context.read<ChecklistProvider>().nextQuote();
+                          provider.nextQuote();
                         }
-                        checklistProvider.setScrollToSection("prayers");
-                        checklistProvider.setTabIndex(index);
+                        provider.setScrollToSection("prayers");
+                        provider.setTabIndex(index);
                       },
                       behavior: HitTestBehavior.opaque,
                       child: Padding(
