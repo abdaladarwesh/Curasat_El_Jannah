@@ -7,6 +7,9 @@ class GlassCard extends StatelessWidget {
   final EdgeInsetsGeometry? padding;
   final EdgeInsetsGeometry? margin;
   final double borderRadius;
+  /// Backdrop blur radius. 10 instead of the earlier 20: the cards look the
+  /// same over this app's flat background, and a smaller sigma is markedly
+  /// cheaper to render on a low-end GPU.
   final double blurAmount;
   final Color? customColor;
   final Border? customBorder;
@@ -17,7 +20,7 @@ class GlassCard extends StatelessWidget {
     this.padding,
     this.margin,
     this.borderRadius = 24,
-    this.blurAmount = 20,
+    this.blurAmount = 10,
     this.customColor,
     this.customBorder,
   });

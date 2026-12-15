@@ -24,14 +24,11 @@ user can feel, **low** = cleanup.
 
 ## Fixed in this branch
 
-1, 2 (partly), 3, 4, 5, 6, 7, 8, 9, 12.
+1, 2, 3, 4, 5, 6, 7, 8, 9, 12. The blur radius itself also came down from 20
+to 10 once he approved the change.
 
 ## Not fixed, and why
 
-- **2 (the blur amount itself).** The structural cost is fixed (lazy tabs, cached
-  filter, repaint isolation), but the 20px sigma stays. Lowering it to about 10
-  makes the cards look almost identical and is the single biggest remaining
-  speed win. It is a visual change, so it is his call.
 - **10.** Coalescing the six writes into one key changes the on-disk format of
   saved progress. Not worth risking his existing data without his say-so.
 - **11.** Removing the parameters touches the call site in `mushaf_screen.dart`;
