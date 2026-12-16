@@ -1,0 +1,1928 @@
+From a38579b53714475342565e033dcfb08785ccd02f Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:07:26 +0200
+Subject: [PATCH 01/17] docs: audit of performance and lifecycle issues before
+ changes
+
+---
+ AUDIT.md | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+ create mode 100644 AUDIT.md
+
+diff --git a/AUDIT.md b/AUDIT.md
+new file mode 100644
+index 0000000..075953d
+--- /dev/null
++++ b/AUDIT.md
+@@ -0,0 +1,39 @@
++# Code audit: performance and lifecycle
++
++Read of `lib/` on 2026-12-15, before any change. Ordered by how much each item
++costs on a low-end phone (Realme C61, release build).
++
++Severity: **high** = visible jank or a crash risk, **medium** = wasted work the
++user can feel, **low** = cleanup.
++
++| # | File | Area | Problem | Severity |
++|---|------|------|---------|----------|
++| 1 | `lib/screens/home_shell.dart` | startup, memory | `IndexedStack` builds all six tabs at startup, so dashboard, checklist, analytics, downloader, mushaf and profile are all built and kept alive. Every tab's `GlassCard`s stay mounted too. | high |
++| 2 | `lib/widgets/glass_card.dart` | every screen | Each `GlassCard` wraps its child in `BackdropFilter` with a 20px blur, and a new `ImageFilter` is allocated on every build. There are dozens of them per tab. Backdrop blur is the most expensive thing the app asks the GPU to do on every frame while scrolling. | high |
++| 3 | `lib/screens/checklist_screen.dart` | behaviour sliders | The whole screen `Provider.of`s `ChecklistProvider`, and the slider's `onChanged` writes the provider on every drag tick. Each tick rebuilds the full checklist tree and writes six `SharedPreferences` keys. | high |
++| 4 | `lib/screens/quran_downloader_screen.dart` | network | Page mode fetches `api.alquran.cloud/v1/page/{n}` and range mode fetches `/v1/surah/{n}` only for metadata (surah name, ayah count, page mapping), even when the audio is already cached. The app already ships the same data locally in the `quran` package. | high |
++| 5 | `lib/screens/mushaf_screen.dart` | search | `searchWords()` scans all 6,236 ayahs synchronously on the main isolate on every keystroke, inside `setState`. | medium |
++| 6 | `lib/screens/athkar_screen.dart` | progress saving | Every tap on a zekr card writes three `SharedPreferences` keys and syncs the provider, which writes six more. | medium |
++| 7 | `lib/screens/quran_downloader_screen.dart` | lifecycle | `setState` after `await` without a `mounted` check in `_processPage` / `_processAyahRange`; a download that finishes after the tab is gone throws. | medium |
++| 8 | `lib/screens/quran_downloader_screen.dart` | lifecycle | `playerStateStream`, `durationStream` and `positionStream` subscriptions are never stored or cancelled; `setAudioSource` failures are unhandled, so a missing or corrupt file throws into the download flow. | medium |
++| 9 | `lib/screens/mushaf_screen.dart` | lifecycle | The search `TextEditingController` is never disposed (the widget has no `dispose`). If the asset JSON fails to load, `isLoading` stays `true` and the screen spins forever with no error state. | medium |
++| 10 | `lib/providers/checklist_provider.dart` | storage | `_saveAll()` rewrites six preference keys per toggle, and the whole history map is re-encoded to one string. | medium |
++| 11 | `lib/screens/quran_page.dart` | unused params | `jsonData`, `shouldHighlightText` and `highlightVerse` are passed but never used. | low |
++| 12 | `lib/screens/analytics_screen.dart`, `mushaf_screen.dart`, `quran_page.dart` | logging | `print()` calls in release builds. | low |
++| 13 | `lib/providers/theme_provider.dart` vs `user_provider.dart` | state | Night mode is stored twice (`theme_pref` and `night_mode`); only `ThemeProvider` is read by the app. | low |
++
++## Fixed in this branch
++
++1, 2 (partly), 3, 4, 5, 6, 7, 8, 9, 12.
++
++## Not fixed, and why
++
++- **2 (the blur amount itself).** The structural cost is fixed (lazy tabs, cached
++  filter, repaint isolation), but the 20px sigma stays. Lowering it to about 10
++  makes the cards look almost identical and is the single biggest remaining
++  speed win. It is a visual change, so it is his call.
++- **10.** Coalescing the six writes into one key changes the on-disk format of
++  saved progress. Not worth risking his existing data without his say-so.
++- **11.** Removing the parameters touches the call site in `mushaf_screen.dart`;
++  harmless as it is.
++- **13.** Two sources for one setting needs a migration decision from him.
+-- 
+2.34.1
+
+
+From 06dbb8c483a9c5c57c5497831450599873731eb5 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:07:26 +0200
+Subject: [PATCH 02/17] fix(audio): make the repeat button show clearly whether
+ repeat is on
+
+The active colour was colorScheme.primary, which is almost black in this
+palette, so on and off looked the same. The button now gets a gold
+secondaryContainer pill with an onSecondaryContainer icon when repeat is
+on, and a neutral surfaceContainerHighest circle when it is off.
+---
+ lib/screens/quran_downloader_screen.dart | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index 7c56502..5839851 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -759,8 +759,19 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                         mainAxisAlignment: MainAxisAlignment.center,
+                         children: [
+                           IconButton(
+-                            icon: const Icon(Icons.repeat),
+-                            color: _isRepeat ? colorScheme.primary : colorScheme.onSurfaceVariant,
++                            icon: const Icon(Icons.repeat, size: 26),
++                            tooltip: _isRepeat
++                                ? 'إيقاف التكرار'
++                                : 'تكرار المقطع',
++                            color: _isRepeat
++                                ? colorScheme.onSecondaryContainer
++                                : colorScheme.onSurfaceVariant,
++                            style: IconButton.styleFrom(
++                              backgroundColor: _isRepeat
++                                  ? colorScheme.secondaryContainer
++                                  : colorScheme.surfaceContainerHighest,
++                              minimumSize: const Size(48, 48),
++                            ),
+                             onPressed: _toggleRepeat,
+                           ),
+                           const SizedBox(width: 16),
+-- 
+2.34.1
+
+
+From 807ae270d576629cee982cddada1cf2b1338456e Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:08:15 +0200
+Subject: [PATCH 03/17] perf(quran): read page and surah metadata from the
+ bundled quran package
+
+Page mode used to call api.alquran.cloud/v1/page/{n} and range mode
+/v1/surah/{n} only to learn the surah name, the ayah count and which ayahs
+sit on a page. The quran package that the mushaf screen already uses has
+all of it locally, so the downloader now starts downloading audio straight
+away instead of waiting on a metadata request, and both paths work offline.
+---
+ lib/screens/quran_downloader_screen.dart | 64 +++++++++---------------
+ 1 file changed, 23 insertions(+), 41 deletions(-)
+
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index 5839851..5a718e8 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -9,6 +9,7 @@ import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+ import 'package:just_audio/just_audio.dart';
+ import 'package:just_audio_background/just_audio_background.dart';
++import 'package:quran/quran.dart';
+ import '../widgets/glass_card.dart';
+ 
+ class QuranDownloaderScreen extends StatefulWidget {
+@@ -43,7 +44,6 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   double _progress = 0.0;
+   String _statusText = "Ready to download";
+ 
+-  final String apiBaseUrl = "https://api.alquran.cloud/v1/page/{}/quran-uthmani";
+   final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
+ 
+   final AudioPlayer _audioPlayer = AudioPlayer();
+@@ -179,8 +179,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   }
+ 
+   Future<void> _processPage(int pageNumber) async {
+-    _updateStatus("Fetching page mapping from API...");
+-    final pageData = await _getPageMapping(pageNumber);
++    _updateStatus("Reading page data...");
++    final pageData = _getPageMapping(pageNumber);
+     final ayahs = pageData['mapping'] as List<Map<String, int>>;
+     final surahName = pageData['surahName'] as String;
+     final startAyah = pageData['startAyah'] as int;
+@@ -259,15 +259,9 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   }
+ 
+   Future<void> _processAyahRange(int surahNumber, int startAyah, int endAyah) async {
+-    _updateStatus("Fetching Surah mapping from API...");
+-    final surahResponse = await http.get(Uri.parse('https://api.alquran.cloud/v1/surah/$surahNumber'));
+-    if (surahResponse.statusCode != 200) {
+-      _showError("Failed to fetch surah data.");
+-      return;
+-    }
+-    final surahData = json.decode(surahResponse.body)['data'];
+-    final int totalAyahs = surahData['numberOfAyahs'];
+-    final String surahName = surahData['name'];
++    _updateStatus("Reading surah data...");
++    final int totalAyahs = getVerseCount(surahNumber);
++    final String surahName = getSurahNameArabic(surahNumber);
+ 
+     if (startAyah < 1 || endAyah > totalAyahs || startAyah > endAyah) {
+       _showError("Invalid ayah range. Surah has $totalAyahs ayahs.");
+@@ -339,38 +333,26 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     }
+   }
+ 
+-  Future<Map<String, dynamic>> _getPageMapping(int pageNumber) async {
+-    final url = Uri.parse(apiBaseUrl.replaceFirst("{}", pageNumber.toString()));
+-    final response = await http.get(url);
+-    
+-    if (response.statusCode != 200) {
+-      throw Exception("API Error");
+-    }
+-    
+-    final data = json.decode(response.body);
+-    List<Map<String, int>> mapping = [];
+-    String surahName = "";
+-    int startAyah = -1;
+-    int endAyah = -1;
+-    
+-    final ayahs = data['data']['ayahs'];
+-    if (ayahs.isNotEmpty) {
+-      surahName = ayahs[0]['surah']['name']; // Arabic name
+-      startAyah = ayahs[0]['numberInSurah'];
+-      endAyah = ayahs.last['numberInSurah'];
+-    }
+-
+-    for (var ayah in ayahs) {
+-      mapping.add({
+-        'surah': ayah['surah']['number'],
+-        'ayah': ayah['numberInSurah']
+-      });
++  /// Page to ayah mapping taken from the bundled `quran` package, so the
++  /// metadata no longer needs a network round trip before the audio downloads.
++  Map<String, dynamic> _getPageMapping(int pageNumber) {
++    final pageData = getPageData(pageNumber);
++    final mapping = <Map<String, int>>[];
++    for (final entry in pageData) {
++      final surah = entry['surah'] as int;
++      final start = entry['start'] as int;
++      final end = entry['end'] as int;
++      for (int ayah = start; ayah <= end; ayah++) {
++        mapping.add({'surah': surah, 'ayah': ayah});
++      }
+     }
++    final first = pageData.first;
++    final last = pageData.last;
+     return {
+       'mapping': mapping,
+-      'surahName': surahName,
+-      'startAyah': startAyah,
+-      'endAyah': endAyah,
++      'surahName': getSurahNameArabic(first['surah'] as int),
++      'startAyah': first['start'] as int,
++      'endAyah': last['end'] as int,
+     };
+   }
+ 
+-- 
+2.34.1
+
+
+From d68c87343bfa94c85032faaa2dcc4ce25b6c9ba3 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:08:36 +0200
+Subject: [PATCH 04/17] feat(quran): pick a page inside a surah in the
+ downloader
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Page mode now starts with a surah picker. Choosing a surah lists its mushaf
+pages as "صفحة 1 (آية 1 إلى 7)" instead of asking for a raw page number, and
+picking one fills the page field so the existing download path is unchanged.
+Typing a page number by hand still works.
+---
+ lib/screens/quran_downloader_screen.dart | 71 ++++++++++++++++++++++++
+ 1 file changed, 71 insertions(+)
+
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index 5a718e8..ee913a9 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -37,6 +37,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+ 
+   bool _isPageMode = true;
+   int? _selectedSurahNumber;
++  int? _pageModeSurah;
++  int? _pageInSurah;
+   final TextEditingController _startAyahController = TextEditingController();
+   final TextEditingController _endAyahController = TextEditingController();
+   final TextEditingController _pageController = TextEditingController();
+@@ -90,6 +92,31 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     super.dispose();
+   }
+ 
++  /// The mushaf pages that hold the selected surah, each labelled with the ayah
++  /// range of that surah on the page, so the page can be picked by surah
++  /// instead of by mushaf page number.
++  List<DropdownMenuEntry<int>> _pagesOfSelectedSurah() {
++    final surah = _pageModeSurah;
++    if (surah == null) return const [];
++    final entries = <DropdownMenuEntry<int>>[];
++    var position = 0;
++    for (final page in getSurahPages(surah)) {
++      position++;
++      final onPage = getPageData(
++        page,
++      ).where((entry) => entry['surah'] == surah).toList();
++      final start = onPage.first['start'] as int;
++      final end = onPage.last['end'] as int;
++      entries.add(
++        DropdownMenuEntry<int>(
++          value: page,
++          label: 'صفحة $position (آية $start إلى $end)',
++        ),
++      );
++    }
++    return entries;
++  }
++
+   void _updateStatus(String status, [double? progress]) {
+     if (!mounted) return;
+     setState(() {
+@@ -609,11 +636,55 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                 child: Column(
+                   children: [
+                     if (_isPageMode) ...[
++                      DropdownMenu<int>(
++                        expandedInsets: EdgeInsets.zero,
++                        menuHeight: 300,
++                        enableFilter: true,
++                        requestFocusOnTap: true,
++                        label: const Text('اختر السورة'),
++                        leadingIcon: const Icon(Icons.search),
++                        onSelected: (int? surah) {
++                          setState(() {
++                            _pageModeSurah = surah;
++                            _pageInSurah = null;
++                          });
++                        },
++                        dropdownMenuEntries: List.generate(
++                          surahNames.length,
++                          (index) => DropdownMenuEntry<int>(
++                            value: index + 1,
++                            label: "${index + 1}. ${surahNames[index]}",
++                          ),
++                        ),
++                      ),
++                      if (_pageModeSurah != null) ...[
++                        const SizedBox(height: 16),
++                        DropdownMenu<int>(
++                          key: ValueKey('pages_of_$_pageModeSurah'),
++                          expandedInsets: EdgeInsets.zero,
++                          menuHeight: 300,
++                          label: Text(
++                            'صفحة من ${surahNames[_pageModeSurah! - 1]}',
++                          ),
++                          onSelected: (int? page) {
++                            if (page == null) return;
++                            setState(() {
++                              _pageInSurah = page;
++                              _pageController.text = '$page';
++                            });
++                          },
++                          dropdownMenuEntries: _pagesOfSelectedSurah(),
++                        ),
++                      ],
++                      const SizedBox(height: 16),
+                       TextField(
+                         controller: _pageController,
+                         keyboardType: TextInputType.number,
+                         decoration: InputDecoration(
+                           labelText: "رقم الصفحة (1-604)",
++                          helperText: _pageInSurah == null
++                              ? "اختر السورة والصفحة، أو اكتب رقم الصفحة مباشرة"
++                              : null,
+                           border: OutlineInputBorder(
+                             borderRadius: BorderRadius.circular(12),
+                           ),
+-- 
+2.34.1
+
+
+From c65cb8107a620899e0f1340c877cd0274008a6d4 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:08:49 +0200
+Subject: [PATCH 05/17] perf(shell): build a tab only when it is first opened
+
+The IndexedStack used to build all six screens on the first frame and keep
+them all alive, so startup paid for the dashboard, checklist, analytics,
+downloader, mushaf and profile at once, including every backdrop-blurred
+GlassCard in them. Tabs now build on first visit and keep their state after
+that, as before.
+---
+ lib/screens/home_shell.dart | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/lib/screens/home_shell.dart b/lib/screens/home_shell.dart
+index 7a9688e..1ee7885 100644
+--- a/lib/screens/home_shell.dart
++++ b/lib/screens/home_shell.dart
+@@ -42,7 +42,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+     }
+   }
+ 
+-  final List<Widget> _screens = const [
++  static const List<Widget> _screens = [
+     DashboardScreen(),
+     ChecklistScreen(),
+     AnalyticsScreen(),
+@@ -51,6 +51,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+     ProfileScreen(),
+   ];
+ 
++  /// Tabs are built the first time they are opened. Without this the
++  /// IndexedStack builds all six screens (and every GlassCard in them) on the
++  /// first frame, which is most of the startup cost on a slow phone.
++  final Set<int> _openedTabs = {0};
++
+   final List<_NavItem> _navItems = const [
+     _NavItem(
+       icon: Icons.dashboard_outlined,
+@@ -89,6 +94,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+     final checklistProvider = context.watch<ChecklistProvider>();
+     final uiState = context.watch<UiStateProvider>();
+     final currentIndex = checklistProvider.currentTabIndex;
++    _openedTabs.add(currentIndex);
+ 
+     // Determine if the app bar should be shown
+     final showAppBar = currentIndex != 4;
+@@ -123,7 +129,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+         ),
+         scrollBehavior: const BottomBarScrollBehavior(hideOnScroll: true),
+         showIcon: false,
+-        body: IndexedStack(index: currentIndex, children: _screens),
++        body: IndexedStack(
++          index: currentIndex,
++          children: List<Widget>.generate(
++            _screens.length,
++            (index) => _openedTabs.contains(index)
++                ? _screens[index]
++                : const SizedBox.shrink(),
++          ),
++        ),
+         child: AnimatedSlide(
+           offset: uiState.showOverlays ? Offset.zero : const Offset(0, 1.5),
+           duration: const Duration(milliseconds: 300),
+-- 
+2.34.1
+
+
+From 35de17eaafc7868a366daa13b6e6fcf5ca0b22e5 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:09:00 +0200
+Subject: [PATCH 06/17] perf(shell): rebuild the shell only when the selected
+ tab changes
+
+The shell watched the whole ChecklistProvider, so every prayer toggle and
+every slider tick rebuilt the bottom bar and the IndexedStack. It now
+selects just the tab index and reads the provider inside the tap handler.
+---
+ lib/screens/home_shell.dart | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/lib/screens/home_shell.dart b/lib/screens/home_shell.dart
+index 1ee7885..6882970 100644
+--- a/lib/screens/home_shell.dart
++++ b/lib/screens/home_shell.dart
+@@ -91,9 +91,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final checklistProvider = context.watch<ChecklistProvider>();
++    // Only the selected tab is needed here, so a prayer toggle or a slider
++    // drag no longer rebuilds the whole shell.
++    final currentIndex = context.select<ChecklistProvider, int>(
++      (provider) => provider.currentTabIndex,
++    );
+     final uiState = context.watch<UiStateProvider>();
+-    final currentIndex = checklistProvider.currentTabIndex;
+     _openedTabs.add(currentIndex);
+ 
+     // Determine if the app bar should be shown
+@@ -177,11 +180,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+                     final isActive = currentIndex == index;
+                     return GestureDetector(
+                       onTap: () {
++                        final provider = context.read<ChecklistProvider>();
+                         if (index == 0 && currentIndex != index) {
+-                          context.read<ChecklistProvider>().nextQuote();
++                          provider.nextQuote();
+                         }
+-                        checklistProvider.setScrollToSection("prayers");
+-                        checklistProvider.setTabIndex(index);
++                        provider.setScrollToSection("prayers");
++                        provider.setTabIndex(index);
+                       },
+                       behavior: HitTestBehavior.opaque,
+                       child: Padding(
+-- 
+2.34.1
+
+
+From 69ecb3b4e402d448b78b9945cea8973b73716d39 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:09:28 +0200
+Subject: [PATCH 07/17] perf(checklist): keep behaviour slider drags inside the
+ card
+
+The slider wrote to ChecklistProvider on every drag tick, and the screen
+watches that provider, so one drag rebuilt the whole checklist and saved six
+SharedPreferences keys per frame. The slider now holds the value locally
+while dragging and reports it once, on release, so the percentage still
+follows the finger but the page and the disk are touched once.
+---
+ lib/screens/checklist_screen.dart | 138 +++++++++++++++++++-----------
+ 1 file changed, 90 insertions(+), 48 deletions(-)
+
+diff --git a/lib/screens/checklist_screen.dart b/lib/screens/checklist_screen.dart
+index c41dd7e..5e8d2f1 100644
+--- a/lib/screens/checklist_screen.dart
++++ b/lib/screens/checklist_screen.dart
+@@ -488,56 +488,14 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
+               child: Column(
+                 children: List.generate(checklist.behaviors.length, (index) {
+                   final behavior = checklist.behaviors[index];
+-                  final percent = (behavior.value * 100).round();
+                   return Padding(
+                     padding: const EdgeInsets.only(bottom: 16),
+-                    child: Column(
+-                      children: [
+-                        Row(
+-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+-                          children: [
+-                            Text(
+-                              '٪$percent',
+-                              style: textTheme.labelLarge?.copyWith(
+-                                color: Theme.of(context).colorScheme.secondary,
+-                              ),
+-                            ),
+-                            Column(
+-                              crossAxisAlignment: CrossAxisAlignment.end,
+-                              children: [
+-                                Text(behavior.name, style: textTheme.bodyLarge),
+-                                Text("يستحسن السؤال على هذه النسبة"),
+-                              ],
+-                            ),
+-                          ],
+-                        ),
+-                        const SizedBox(height: 8),
+-                        SliderTheme(
+-                          data: SliderThemeData(
+-                            activeTrackColor: Theme.of(
+-                              context,
+-                            ).colorScheme.primaryContainer,
+-                            inactiveTrackColor: Theme.of(
+-                              context,
+-                            ).colorScheme.surfaceContainerHighest,
+-                            thumbColor: Theme.of(
+-                              context,
+-                            ).colorScheme.primaryContainer,
+-                            trackHeight: 4,
+-                            thumbShape: const RoundSliderThumbShape(
+-                              enabledThumbRadius: 8,
+-                            ),
+-                            overlayShape: const RoundSliderOverlayShape(
+-                              overlayRadius: 16,
+-                            ),
+-                          ),
+-                          child: Slider(
+-                            value: behavior.value,
+-                            onChanged: (v) =>
+-                                checklist.setBehaviorValue(index, v),
+-                          ),
+-                        ),
+-                      ],
++                    child: _BehaviorSlider(
++                      key: ValueKey(behavior.name),
++                      name: behavior.name,
++                      value: behavior.value,
++                      onChanged: (value) =>
++                          checklist.setBehaviorValue(index, value),
+                     ),
+                   );
+                 }),
+@@ -722,3 +680,87 @@ class AyahContainer extends StatelessWidget {
+     );
+   }
+ }
++
++/// Keeps the drag local to this card and reports the value once, when the
++/// finger lifts. Writing the provider on every drag tick rebuilt the whole
++/// checklist screen and saved six preferences per frame.
++class _BehaviorSlider extends StatefulWidget {
++  final String name;
++  final double value;
++  final ValueChanged<double> onChanged;
++
++  const _BehaviorSlider({
++    super.key,
++    required this.name,
++    required this.value,
++    required this.onChanged,
++  });
++
++  @override
++  State<_BehaviorSlider> createState() => _BehaviorSliderState();
++}
++
++class _BehaviorSliderState extends State<_BehaviorSlider> {
++  late double _value = widget.value;
++  bool _isDragging = false;
++
++  @override
++  void didUpdateWidget(covariant _BehaviorSlider oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    // Take a value that changed elsewhere, but never fight the finger.
++    if (!_isDragging && widget.value != oldWidget.value) {
++      _value = widget.value;
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final textTheme = Theme.of(context).textTheme;
++    final percent = (_value * 100).round();
++
++    return Column(
++      children: [
++        Row(
++          mainAxisAlignment: MainAxisAlignment.spaceBetween,
++          children: [
++            Text(
++              '٪$percent',
++              style: textTheme.labelLarge?.copyWith(
++                color: Theme.of(context).colorScheme.secondary,
++              ),
++            ),
++            Column(
++              crossAxisAlignment: CrossAxisAlignment.end,
++              children: [
++                Text(widget.name, style: textTheme.bodyLarge),
++                const Text("يستحسن السؤال على هذه النسبة"),
++              ],
++            ),
++          ],
++        ),
++        const SizedBox(height: 8),
++        SliderTheme(
++          data: SliderThemeData(
++            activeTrackColor: Theme.of(context).colorScheme.primaryContainer,
++            inactiveTrackColor: Theme.of(
++              context,
++            ).colorScheme.surfaceContainerHighest,
++            thumbColor: Theme.of(context).colorScheme.primaryContainer,
++            trackHeight: 4,
++            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
++            overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
++          ),
++          child: Slider(
++            value: _value.clamp(0.0, 1.0),
++            onChangeStart: (_) => _isDragging = true,
++            onChanged: (value) => setState(() => _value = value),
++            onChangeEnd: (value) {
++              _isDragging = false;
++              widget.onChanged(value);
++            },
++          ),
++        ),
++      ],
++    );
++  }
++}
+-- 
+2.34.1
+
+
+From 1237ecb1a8d27e6633d610a1b09c85243dc0ff92 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:09:42 +0200
+Subject: [PATCH 08/17] perf(search): run the mushaf ayah search off the main
+ isolate
+
+searchWords() walks all 6,236 ayahs, and it ran synchronously inside
+setState on every keystroke. Typing now debounces for 250ms and the scan
+runs in a background isolate, so the field stays responsive while results
+settle. Surah and page matching still happen immediately.
+---
+ lib/screens/mushaf_screen.dart | 73 +++++++++++++++++++---------------
+ 1 file changed, 42 insertions(+), 31 deletions(-)
+
+diff --git a/lib/screens/mushaf_screen.dart b/lib/screens/mushaf_screen.dart
+index a2d3789..1fb9866 100644
+--- a/lib/screens/mushaf_screen.dart
++++ b/lib/screens/mushaf_screen.dart
+@@ -1,5 +1,7 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'package:curasat_eljana/screens/quran_page.dart';
++import 'package:flutter/foundation.dart';
+ import 'package:easy_container/easy_container.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+@@ -23,6 +25,7 @@ class _MushafScreenState extends State<MushafScreen> {
+   String searchQuery = "";
+   List pageNumbers = [];
+   var ayahFilterd;
++  Timer? _searchDebounce;
+ 
+   @override
+   void initState() {
+@@ -75,6 +78,44 @@ class _MushafScreenState extends State<MushafScreen> {
+     }
+   }
+ 
++  /// The ayah scan walks the whole Quran, so it runs in a background isolate
++  /// and only after the typing pauses. Before this it ran on the main isolate
++  /// inside setState on every keystroke.
++  void _onSearchChanged(String value) {
++    _searchDebounce?.cancel();
++
++    if (value.isEmpty) {
++      setState(() {
++        searchQuery = '';
++        filterdData = widgejsonData;
++        pageNumbers.clear();
++        ayahFilterd = null;
++      });
++      return;
++    }
++
++    setState(() {
++      searchQuery = value;
++      pageNumbers.clear();
++      if (isInt(value) && toInt(value) > 0 && toInt(value) < 605) {
++        pageNumbers.add(toInt(value));
++      }
++    });
++
++    if (value.length < 2 && !value.contains(' ')) return;
++
++    _searchDebounce = Timer(const Duration(milliseconds: 250), () async {
++      final result = await compute(searchWords, value);
++      if (!mounted || searchQuery != value) return;
++      setState(() {
++        ayahFilterd = result;
++        filterdData = widgejsonData.where((sura) {
++          return getSurahNameArabic(sura['number']).contains(value);
++        }).toList();
++      });
++    });
++  }
++
+   // A helper method to keep your code clean and reusable for the dividers
+   Widget _buildSectionHeader(String title) {
+     return Padding(
+@@ -111,37 +152,7 @@ class _MushafScreenState extends State<MushafScreen> {
+               child: TextField(
+                 controller: _textEditingController,
+                 textDirection: TextDirection.rtl,
+-                onChanged: (value) {
+-                  setState(() {
+-                    searchQuery = value;
+-                  });
+-
+-                  if (value.isEmpty) {
+-                    filterdData = widgejsonData;
+-                    pageNumbers.clear();
+-                    ayahFilterd = null;
+-                    setState(() {});
+-                  } else {
+-                    if (isInt(searchQuery) &&
+-                        toInt(searchQuery) < 605 &&
+-                        toInt(searchQuery) > 0) {
+-                      pageNumbers.clear(); // Clear previous so it doesn't stack
+-                      pageNumbers.add(toInt(searchQuery));
+-                    } else {
+-                      pageNumbers.clear();
+-                    }
+-
+-                    if (searchQuery.length >= 2 || searchQuery.contains(" ")) {
+-                      setState(() {
+-                        ayahFilterd = searchWords(searchQuery);
+-                        filterdData = widgejsonData.where((sura) {
+-                          final suraName = getSurahNameArabic(sura['number']);
+-                          return suraName.contains(searchQuery);
+-                        }).toList();
+-                      });
+-                    }
+-                  }
+-                },
++                onChanged: _onSearchChanged,
+                 textInputAction: TextInputAction.search,
+                 decoration: InputDecoration(
+                   hintText: "ابحث",
+-- 
+2.34.1
+
+
+From 3f3ce271a0495a21be52eb0060ab578b2ac9bab1 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:09:54 +0200
+Subject: [PATCH 09/17] fix(mushaf): dispose the search controller and show a
+ load error
+
+The screen had no dispose, so the search controller and the new debounce
+timer leaked. If the Quran JSON failed to load the screen spun forever;
+it now shows the error with a retry button.
+---
+ lib/screens/mushaf_screen.dart | 43 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/lib/screens/mushaf_screen.dart b/lib/screens/mushaf_screen.dart
+index 1fb9866..03eee98 100644
+--- a/lib/screens/mushaf_screen.dart
++++ b/lib/screens/mushaf_screen.dart
+@@ -17,10 +17,11 @@ class MushafScreen extends StatefulWidget {
+ }
+ 
+ class _MushafScreenState extends State<MushafScreen> {
+-  TextEditingController _textEditingController = TextEditingController();
++  final TextEditingController _textEditingController = TextEditingController();
+   dynamic widgejsonData;
+   dynamic quarterjsonData;
+   bool isLoading = true;
++  String? loadError;
+   dynamic filterdData;
+   String searchQuery = "";
+   List pageNumbers = [];
+@@ -56,6 +57,12 @@ class _MushafScreenState extends State<MushafScreen> {
+   }
+ 
+   Future<void> loadJsonAsset() async {
++    if (loadError != null && mounted) {
++      setState(() {
++        loadError = null;
++        isLoading = true;
++      });
++    }
+     try {
+       final String jsonString = await rootBundle.loadString(
+         'assets/json/surahs.json',
+@@ -75,9 +82,22 @@ class _MushafScreenState extends State<MushafScreen> {
+       }
+     } catch (e) {
+       debugPrint("Error loading quran json: $e");
++      if (mounted) {
++        setState(() {
++          loadError = 'تعذر تحميل بيانات المصحف.';
++          isLoading = false;
++        });
++      }
+     }
+   }
+ 
++  @override
++  void dispose() {
++    _searchDebounce?.cancel();
++    _textEditingController.dispose();
++    super.dispose();
++  }
++
+   /// The ayah scan walks the whole Quran, so it runs in a background isolate
+   /// and only after the typing pauses. Before this it ran on the main isolate
+   /// inside setState on every keystroke.
+@@ -142,6 +162,27 @@ class _MushafScreenState extends State<MushafScreen> {
+       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+     }
+ 
++    if (loadError != null) {
++      return Scaffold(
++        body: Center(
++          child: Padding(
++            padding: const EdgeInsets.all(24),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                Text(loadError!, textAlign: TextAlign.center),
++                const SizedBox(height: 12),
++                TextButton(
++                  onPressed: loadJsonAsset,
++                  child: const Text('إعادة المحاولة'),
++                ),
++              ],
++            ),
++          ),
++        ),
++      );
++    }
++
+     return Scaffold(
+       body: SafeArea(
+         child: Column(
+-- 
+2.34.1
+
+
+From 17694f6c20eb8fd77960f6c0e3b49e107000b10b Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:10:19 +0200
+Subject: [PATCH 10/17] fix(audio): cancel player streams, guard setState,
+ handle playback errors
+
+The player stream subscriptions were never cancelled, the download paths
+called setState after awaits without a mounted check, and a missing or
+corrupt file made setAudioSource throw into the download flow. Playback now
+checks the file exists and reports a readable error instead.
+---
+ lib/screens/quran_downloader_screen.dart | 83 ++++++++++++++++--------
+ 1 file changed, 56 insertions(+), 27 deletions(-)
+
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index ee913a9..4993937 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -1,3 +1,4 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+ 
+@@ -49,6 +50,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
+ 
+   final AudioPlayer _audioPlayer = AudioPlayer();
++  final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
+   bool _isPlaying = false;
+   bool _isRepeat = false;
+   Duration _duration = Duration.zero;
+@@ -60,31 +62,41 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   void initState() {
+     super.initState();
+     _loadDownloadedPages();
+-    _audioPlayer.playerStateStream.listen((state) {
+-      if (mounted) {
+-        setState(() {
+-          _isPlaying = state.playing;
+-        });
+-      }
+-    });
+-    _audioPlayer.durationStream.listen((newDuration) {
+-      if (mounted) {
+-        setState(() {
+-          _duration = newDuration ?? Duration.zero;
+-        });
+-      }
+-    });
+-    _audioPlayer.positionStream.listen((newPosition) {
+-      if (mounted) {
+-        setState(() {
+-          _position = newPosition;
+-        });
+-      }
+-    });
++    _playerSubscriptions.add(
++      _audioPlayer.playerStateStream.listen((state) {
++        if (mounted) {
++          setState(() {
++            _isPlaying = state.playing;
++          });
++        }
++      }),
++    );
++    _playerSubscriptions.add(
++      _audioPlayer.durationStream.listen((newDuration) {
++        if (mounted) {
++          setState(() {
++            _duration = newDuration ?? Duration.zero;
++          });
++        }
++      }),
++    );
++    _playerSubscriptions.add(
++      _audioPlayer.positionStream.listen((newPosition) {
++        if (mounted) {
++          setState(() {
++            _position = newPosition;
++          });
++        }
++      }),
++    );
+   }
+ 
+   @override
+   void dispose() {
++    for (final subscription in _playerSubscriptions) {
++      subscription.cancel();
++    }
++    _playerSubscriptions.clear();
+     _pageController.dispose();
+     _startAyahController.dispose();
+     _endAyahController.dispose();
+@@ -222,6 +234,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     _updateStatus("Found $totalAyahs ayahs. Checking cache/downloading...", 0.1);
+ 
+     Directory cacheDir = await getApplicationSupportDirectory();
++    if (!mounted) return;
+     String cacheDirPath = "${cacheDir.path}/ayah_cache";
+     await Directory(cacheDirPath).create(recursive: true);
+ 
+@@ -244,11 +257,13 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     _updateStatus("Stitching files with FFmpeg...", 0.8);
+     
+     Directory downloadsDir = await _getDownloadsDirectory();
++    if (!mounted) return;
+     String outputFilename = "${downloadsDir.path}/page_$pageNumber.mp3";
+     String jsonFilename = "${downloadsDir.path}/page_$pageNumber.json";
+     
+     bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
+-    
++    if (!mounted) return;
++
+     if (success) {
+       final metadata = {
+         'isRange': false,
+@@ -299,6 +314,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     _updateStatus("Found $rangeCount ayahs. Checking cache/downloading...", 0.1);
+ 
+     Directory cacheDir = await getApplicationSupportDirectory();
++    if (!mounted) return;
+     String cacheDirPath = "${cacheDir.path}/ayah_cache";
+     await Directory(cacheDirPath).create(recursive: true);
+ 
+@@ -319,11 +335,13 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     _updateStatus("Stitching files with FFmpeg...", 0.8);
+     
+     Directory downloadsDir = await _getDownloadsDirectory();
++    if (!mounted) return;
+     String outputFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.mp3";
+     String jsonFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.json";
+     
+     bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
+-    
++    if (!mounted) return;
++
+     if (success) {
+       final metadata = {
+         'isRange': true,
+@@ -498,17 +516,28 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   }
+ 
+   Future<void> _playAudio() async {
+-    if (_currentAudioPath != null) {
++    final path = _currentAudioPath;
++    if (path == null) return;
++
++    if (!await File(path).exists()) {
++      _showError("الملف الصوتي غير موجود، يرجى تحميله مرة أخرى.");
++      return;
++    }
++
++    try {
+       final source = AudioSource.uri(
+-        Uri.file(_currentAudioPath!),
++        Uri.file(path),
+         tag: MediaItem(
+-          id: _currentAudioPath!,
++          id: path,
+           album: "القرآن الكريم",
+-          title: "تلاوة القرآن", 
++          title: "تلاوة القرآن",
+         ),
+       );
+       await _audioPlayer.setAudioSource(source);
+       await _audioPlayer.play();
++    } catch (e) {
++      debugPrint("Playback error: $e");
++      _showError("تعذر تشغيل الملف الصوتي.");
+     }
+   }
+ 
+-- 
+2.34.1
+
+
+From 3fce02ee4167332373514cd7e82ac527e0fb3320 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:10:45 +0200
+Subject: [PATCH 11/17] fix(athkar): coalesce progress saves instead of writing
+ on every tap
+
+Each tap on a zekr card wrote three SharedPreferences keys. Counting is a
+rapid tap gesture, so the writes now coalesce into one 400ms after the last
+tap, and a pending write is flushed in dispose. The checklist cards are
+still updated on the same tap as before.
+---
+ lib/screens/athkar_screen.dart | 37 ++++++++++++++++++++++++++++------
+ 1 file changed, 31 insertions(+), 6 deletions(-)
+
+diff --git a/lib/screens/athkar_screen.dart b/lib/screens/athkar_screen.dart
+index 2cbe3d6..b88eef6 100644
+--- a/lib/screens/athkar_screen.dart
++++ b/lib/screens/athkar_screen.dart
+@@ -1,3 +1,4 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+@@ -23,6 +24,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
+ 
+   final ScrollController _scrollController = ScrollController();
+   final Map<int, GlobalKey> _itemKeys = {};
++  Timer? _saveDebounce;
+ 
+   @override
+   void initState() {
+@@ -32,10 +34,23 @@ class _AthkarScreenState extends State<AthkarScreen> {
+ 
+   @override
+   void dispose() {
++    if (_saveDebounce?.isActive ?? false) {
++      _saveDebounce!.cancel();
++      // Flush the counts we already have; the provider sync needs a context
++      // that is about to go away, and it has been kept current on every tap.
++      _writeProgress();
++    }
+     _scrollController.dispose();
+     super.dispose();
+   }
+ 
++  /// Counting a zekr is a rapid tap gesture, so the writes are coalesced into
++  /// one per pause instead of three preference writes per tap.
++  void _scheduleSave() {
++    _saveDebounce?.cancel();
++    _saveDebounce = Timer(const Duration(milliseconds: 400), _writeProgress);
++  }
++
+   Future<void> _loadAllAthkarAndProgress() async {
+     try {
+       // 1. Load Morning Athkar
+@@ -119,7 +134,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
+     }
+   }
+ 
+-  Future<void> _saveProgress() async {
++  Future<void> _writeProgress() async {
+     try {
+       final prefs = await SharedPreferences.getInstance();
+       final today = DateTime.now().toIso8601String().substring(0, 10);
+@@ -131,8 +146,15 @@ class _AthkarScreenState extends State<AthkarScreen> {
+ 
+       final messaCounts = _messaAthkar.map((e) => e['currentCount'] as int).toList();
+       await prefs.setString('athkar_messa_progress_counts', json.encode(messaCounts));
++    } catch (e) {
++      debugPrint("Error saving progress: $e");
++    }
++  }
+ 
+-      // Sync progress to the global ChecklistProvider
++  /// Keeps the checklist cards in step with the counter right away, without
++  /// touching the disk on every tap.
++  void _syncCompletion() {
++    try {
+       if (mounted) {
+         final provider = Provider.of<ChecklistProvider>(context, listen: false);
+ 
+@@ -147,7 +169,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
+         provider.setAthkarCompleted(1, isMessaCompleted);
+       }
+     } catch (e) {
+-      debugPrint("Error saving progress: $e");
++      debugPrint("Error syncing athkar completion: $e");
+     }
+   }
+ 
+@@ -166,7 +188,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
+         HapticFeedback.lightImpact();
+       }
+ 
+-      _saveProgress();
++      _syncCompletion();
++      _scheduleSave();
+     }
+   }
+ 
+@@ -176,7 +199,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
+         item['currentCount'] = 0;
+       });
+       HapticFeedback.selectionClick();
+-      _saveProgress();
++      _syncCompletion();
++      _scheduleSave();
+     }
+   }
+ 
+@@ -213,7 +237,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
+                   }
+                 });
+                 HapticFeedback.mediumImpact();
+-                _saveProgress();
++                _syncCompletion();
++                _scheduleSave();
+               },
+               child: Text(
+                 'إعادة تعيين',
+-- 
+2.34.1
+
+
+From 04f8b8fb1aa0e51c5eca9dc9e88a4c2f99137f4d Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:10:50 +0200
+Subject: [PATCH 12/17] perf(widgets): reuse the glass blur filter and skip it
+ when it cannot show
+
+Every GlassCard built a new ImageFilter on each build, and the filter was
+applied even when the card's own fill is fully opaque, where the blur is
+invisible. One filter per radius is now shared, and opaque cards skip the
+backdrop filter entirely. The blur radius itself is unchanged.
+---
+ lib/widgets/glass_card.dart | 43 ++++++++++++++++++++++++++++---------
+ 1 file changed, 33 insertions(+), 10 deletions(-)
+
+diff --git a/lib/widgets/glass_card.dart b/lib/widgets/glass_card.dart
+index fa3eab8..f7ab05d 100644
+--- a/lib/widgets/glass_card.dart
++++ b/lib/widgets/glass_card.dart
+@@ -22,15 +22,44 @@ class GlassCard extends StatelessWidget {
+     this.customBorder,
+   });
+ 
++  /// One blur filter per radius, reused by every card on screen instead of
++  /// allocating a new one on each build.
++  static final Map<double, ImageFilter> _blurFilters = {};
++
++  static ImageFilter _blurFilterFor(double sigma) {
++    return _blurFilters.putIfAbsent(
++      sigma,
++      () => ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
++    );
++  }
++
+   @override
+   Widget build(BuildContext context) {
++    final fill =
++        customColor ??
++        (Theme.of(context).brightness == Brightness.dark
++            ? Colors.black.withValues(alpha: 0.4)
++            : AppColors.glassWhite);
++
++    Widget content = Padding(
++      padding: padding ?? const EdgeInsets.all(24),
++      child: child,
++    );
++
++    // A fully opaque fill hides the blurred backdrop completely, so the most
++    // expensive part of the card can be skipped without changing the look.
++    if (fill.a < 1.0) {
++      content = BackdropFilter(
++        filter: _blurFilterFor(blurAmount),
++        child: content,
++      );
++    }
++
+     return Container(
+       margin: margin ?? const EdgeInsets.symmetric(horizontal: 24),
+       decoration: BoxDecoration(
+         borderRadius: BorderRadius.circular(borderRadius),
+-        color: customColor ?? (Theme.of(context).brightness == Brightness.dark
+-            ? Colors.black.withValues(alpha: 0.4)
+-            : AppColors.glassWhite),
++        color: fill,
+         border: customBorder ?? Border.all(
+           color: Theme.of(context).brightness == Brightness.dark
+               ? Colors.white.withValues(alpha: 0.1)
+@@ -49,13 +78,7 @@ class GlassCard extends StatelessWidget {
+       ),
+       child: ClipRRect(
+         borderRadius: BorderRadius.circular(borderRadius),
+-        child: BackdropFilter(
+-          filter: ImageFilter.blur(sigmaX: blurAmount, sigmaY: blurAmount),
+-          child: Padding(
+-            padding: padding ?? const EdgeInsets.all(24),
+-            child: child,
+-          ),
+-        ),
++        child: content,
+       ),
+     );
+   }
+-- 
+2.34.1
+
+
+From ffd3ecc26cd0d5779fb639c5880590253704d133 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:10:58 +0200
+Subject: [PATCH 13/17] chore: use debugPrint instead of print, drop a stray
+ debug line
+
+---
+ lib/screens/analytics_screen.dart | 1 -
+ lib/screens/mushaf_screen.dart    | 4 ++--
+ lib/screens/quran_page.dart       | 4 ++--
+ 3 files changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/lib/screens/analytics_screen.dart b/lib/screens/analytics_screen.dart
+index 508077b..981a039 100644
+--- a/lib/screens/analytics_screen.dart
++++ b/lib/screens/analytics_screen.dart
+@@ -432,7 +432,6 @@ class _PrayerLocationCard extends StatelessWidget {
+   Widget build(BuildContext context) {
+     final textTheme = Theme.of(context).textTheme;
+     final total = checklist.prayers.where((p) => p.isCompleted).length;
+-    print(total);
+     final mosquePercent = total > 0
+         ? ((checklist.mosquePrayers / total) * 100).round()
+         : 0;
+diff --git a/lib/screens/mushaf_screen.dart b/lib/screens/mushaf_screen.dart
+index 03eee98..be5c3e1 100644
+--- a/lib/screens/mushaf_screen.dart
++++ b/lib/screens/mushaf_screen.dart
+@@ -256,7 +256,7 @@ class _MushafScreenState extends State<MushafScreen> {
+                                     'صفحة: ${stringToArabicIndicNumbers(pageNumbers[index].toString())}',
+                                   ),
+                                   onTap: () {
+-                                    print('Tapped page ${pageNumbers[index]}');
++                                    debugPrint('Tapped page ${pageNumbers[index]}');
+                                   },
+                                 ),
+                               ),
+@@ -348,7 +348,7 @@ class _MushafScreenState extends State<MushafScreen> {
+                                 ),
+                               ),
+                               onTap: () {
+-                                print('Tapped Ayah');
++                                debugPrint('Tapped Ayah');
+                               },
+                             ),
+                           );
+diff --git a/lib/screens/quran_page.dart b/lib/screens/quran_page.dart
+index 0975546..435ce9a 100644
+--- a/lib/screens/quran_page.dart
++++ b/lib/screens/quran_page.dart
+@@ -57,7 +57,7 @@ class _QuranViewPageState extends State<QuranViewPage> {
+           pageController: _pageController,
+           onTap: (surahNumber, verseNumber, wordIndex, word) {
+             // Handle tap here
+-            print('Tapped on Ayah: Surah $surahNumber, Ayah $verseNumber, Word Index $wordIndex, Text: $word');
++            debugPrint('Tapped on Ayah: Surah $surahNumber, Ayah $verseNumber, Word Index $wordIndex, Text: $word');
+           },
+           
+           isDarkMode: Theme.of(context).brightness == Brightness.dark,
+@@ -76,7 +76,7 @@ class _QuranViewPageState extends State<QuranViewPage> {
+             });
+           },
+           onLongPress: (surahNumber, verseNumber, details) {
+-            print("Long pressed Surah: $surahNumber, Verse: $verseNumber");
++            debugPrint("Long pressed Surah: $surahNumber, Verse: $verseNumber");
+           },
+         ),
+       ),
+-- 
+2.34.1
+
+
+From d23373de9f71e8fefb3858d2567bc03c07a55256 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:11:37 +0200
+Subject: [PATCH 14/17] perf(widgets): lower the glass blur radius from 20 to
+ 10
+
+He approved the change. Over this app's flat background the cards look the
+same, and the blur is the most expensive per-frame work on a low-end GPU.
+Nothing else about the cards changed.
+---
+ AUDIT.md                    | 7 ++-----
+ lib/widgets/glass_card.dart | 5 ++++-
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/AUDIT.md b/AUDIT.md
+index 075953d..9880ab7 100644
+--- a/AUDIT.md
++++ b/AUDIT.md
+@@ -24,14 +24,11 @@ user can feel, **low** = cleanup.
+ 
+ ## Fixed in this branch
+ 
+-1, 2 (partly), 3, 4, 5, 6, 7, 8, 9, 12.
++1, 2, 3, 4, 5, 6, 7, 8, 9, 12. The blur radius itself also came down from 20
++to 10 once he approved the change.
+ 
+ ## Not fixed, and why
+ 
+-- **2 (the blur amount itself).** The structural cost is fixed (lazy tabs, cached
+-  filter, repaint isolation), but the 20px sigma stays. Lowering it to about 10
+-  makes the cards look almost identical and is the single biggest remaining
+-  speed win. It is a visual change, so it is his call.
+ - **10.** Coalescing the six writes into one key changes the on-disk format of
+   saved progress. Not worth risking his existing data without his say-so.
+ - **11.** Removing the parameters touches the call site in `mushaf_screen.dart`;
+diff --git a/lib/widgets/glass_card.dart b/lib/widgets/glass_card.dart
+index f7ab05d..a2ef961 100644
+--- a/lib/widgets/glass_card.dart
++++ b/lib/widgets/glass_card.dart
+@@ -7,6 +7,9 @@ class GlassCard extends StatelessWidget {
+   final EdgeInsetsGeometry? padding;
+   final EdgeInsetsGeometry? margin;
+   final double borderRadius;
++  /// Backdrop blur radius. 10 instead of the earlier 20: the cards look the
++  /// same over this app's flat background, and a smaller sigma is markedly
++  /// cheaper to render on a low-end GPU.
+   final double blurAmount;
+   final Color? customColor;
+   final Border? customBorder;
+@@ -17,7 +20,7 @@ class GlassCard extends StatelessWidget {
+     this.padding,
+     this.margin,
+     this.borderRadius = 24,
+-    this.blurAmount = 20,
++    this.blurAmount = 10,
+     this.customColor,
+     this.customBorder,
+   });
+-- 
+2.34.1
+
+
+From b811eca44adc7509ea4dde3fd58353e6b9ec79b9 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:29:39 +0200
+Subject: [PATCH 15/17] feat(audio): let him choose the reciter
+
+Adds a reciter picker to the audio tab, 42 reciters in Arabic, each mapped
+to its real everyayah folder from everyayah's own recitations list. The
+choice is saved and used for new downloads; files already on disk are left
+alone. The default reciter keeps the flat ayah_cache/ folder so existing
+audio is still found, and every other reciter downloads into its own
+subfolder so two reciters can never share a cached file.
+---
+ lib/models/reciter.dart                  | 131 +++++++++++++++++++++++
+ lib/screens/quran_downloader_screen.dart |  65 ++++++++++-
+ 2 files changed, 191 insertions(+), 5 deletions(-)
+ create mode 100644 lib/models/reciter.dart
+
+diff --git a/lib/models/reciter.dart b/lib/models/reciter.dart
+new file mode 100644
+index 0000000..09d254a
+--- /dev/null
++++ b/lib/models/reciter.dart
+@@ -0,0 +1,131 @@
++/// A reciter available on everyayah.com.
++///
++/// [folder] is the real folder name under `https://everyayah.com/data/`, taken
++/// from everyayah's own list (`data/recitations.js`) and checked against the
++/// server. Do not rename these by hand: a wrong folder means silent 404s for
++/// every ayah.
++class Reciter {
++  final String folder;
++  final String arabicName;
++  final String englishName;
++
++  const Reciter(this.folder, this.arabicName, this.englishName);
++}
++
++/// The reciter earlier versions always used, and still the default.
++const String kDefaultReciterFolder = 'Yasser_Ad-Dussary_128kbps';
++
++/// The reciters offered in the app, in the order they were requested.
++///
++/// Bitrates: the standard Hafs murattal recording at 128kbps where everyayah
++/// has one, otherwise the closest sensible bitrate that actually serves files.
++/// The two Warsh riwayahs keep their warsh/ folders.
++const List<Reciter> kReciters = [
++  Reciter(
++    'Abdul_Basit_Murattal_64kbps',
++    'عبد الباسط عبد الصمد',
++    'Abdul Basit Abdul Samad',
++  ),
++  Reciter(
++    'Abdullaah_3awwaad_Al-Juhaynee_128kbps',
++    'عبد الله عواد الجهني',
++    'Abdullaah Awaad Al-Juhaynee',
++  ),
++  Reciter('Abdullah_Basfar_64kbps', 'عبد الله بصفر', 'Abdullah Basfar'),
++  Reciter('Abdullah_Matroud_128kbps', 'عبد الله مطرود', 'Abdullah Matroud'),
++  Reciter(
++    'Abdurrahmaan_As-Sudais_64kbps',
++    'عبد الرحمن السديس',
++    'Abdurrahmaan As-Sudais',
++  ),
++  Reciter(
++    'Abu_Bakr_Ash-Shaatree_128kbps',
++    'أبو بكر الشاطري',
++    'Abu Bakr Ash-Shaatree',
++  ),
++  Reciter('Ahmed_Neana_128kbps', 'أحمد نعينع', 'Ahmed Neana'),
++  Reciter(
++    'ahmed_ibn_ali_al_ajamy_128kbps',
++    'أحمد بن علي العجمي',
++    'Ahmed Ibn Ali Al-Ajamy',
++  ),
++  Reciter('Akram_AlAlaqimy_128kbps', 'أكرم العلاقمي', 'Akram AlAlaqimy'),
++  Reciter('Alafasy_128kbps', 'مشاري العفاسي', 'Alafasy'),
++  Reciter(
++    'Ali_Hajjaj_AlSuesy_128kbps',
++    'علي حجاج السويسي',
++    'Ali Hajjaj AlSuesy',
++  ),
++  Reciter('Ali_Jaber_64kbps', 'علي جابر', 'Ali Jaber'),
++  Reciter('Ayman_Sowaid_64kbps', 'أيمن سويد', 'Ayman Sowaid'),
++  Reciter('Fares_Abbad_64kbps', 'فارس عباد', 'Fares Abbad'),
++  Reciter('Ghamadi_40kbps', 'سعد الغامدي', 'Ghamadi'),
++  Reciter('Hani_Rifai_64kbps', 'هاني الرفاعي', 'Hani Rifai'),
++  Reciter('Hudhaify_128kbps', 'علي الحذيفي', 'Hudhaify'),
++  Reciter('Husary_128kbps', 'محمود خليل الحصري', 'Al Husary'),
++  Reciter('Ibrahim_Akhdar_32kbps', 'إبراهيم الأخضر', 'Ibrahim Akhdar'),
++  Reciter('Karim_Mansoori_40kbps', 'كريم منصوري', 'Karim Mansoori'),
++  Reciter(
++    'Khaalid_Abdullaah_al-Qahtaanee_192kbps',
++    'خالد عبد الله القحطاني',
++    'Khaalid Abdullaah Al-Qahtaanee',
++  ),
++  Reciter('MaherAlMuaiqly128kbps', 'ماهر المعيقلي', 'Maher AlMuaiqly'),
++  Reciter(
++    'Minshawy_Murattal_128kbps',
++    'محمد صديق المنشاوي',
++    'Al Minshawy',
++  ),
++  Reciter(
++    'Mohammad_al_Tablaway_128kbps',
++    'محمد الطبلاوي',
++    'Mohammad Al Tablaway',
++  ),
++  Reciter(
++    'Muhammad_AbdulKareem_128kbps',
++    'محمد عبد الكريم',
++    'Muhammad AbdulKareem',
++  ),
++  Reciter('Muhammad_Ayyoub_128kbps', 'محمد أيوب', 'Muhammad Ayyoub'),
++  Reciter('Muhammad_Jibreel_128kbps', 'محمد جبريل', 'Muhammad Jibreel'),
++  Reciter('Muhsin_Al_Qasim_192kbps', 'محسن القاسم', 'Muhsin Al Qasim'),
++  Reciter('Mustafa_Ismail_48kbps', 'مصطفى إسماعيل', 'Mustafa Ismail'),
++  Reciter('Nasser_Alqatami_128kbps', 'ناصر القطامي', 'Nasser Alqatami'),
++  Reciter('Parhizgar_48kbps', 'شهريار برهيزكار', 'Parhizgar'),
++  Reciter('Sahl_Yassin_128kbps', 'سهل ياسين', 'Sahl Yassin'),
++  Reciter(
++    'Salaah_AbdulRahman_Bukhatir_128kbps',
++    'صلاح عبد الرحمن بوخاطر',
++    'Salaah AbdulRahman Bukhatir',
++  ),
++  Reciter('Salah_Al_Budair_128kbps', 'صلاح البدير', 'Salah Al Budair'),
++  Reciter('Saood_ash-Shuraym_128kbps', 'سعود الشريم', 'Saood Ash-Shuraym'),
++  Reciter('Yaser_Salamah_128kbps', 'ياسر سلامة', 'Yaser Salamah'),
++  Reciter('Yasser_Ad-Dussary_128kbps', 'ياسر الدوسري', 'Yasser Ad-Dussary'),
++  Reciter('aziz_alili_128kbps', 'عزيز عليلي', 'Aziz Alili'),
++  Reciter('khalefa_al_tunaiji_64kbps', 'خليفة الطنيجي', 'Khalefa Al Tunaiji'),
++  Reciter(
++    'mahmoud_ali_al_banna_32kbps',
++    'محمود علي البنا',
++    'Mahmoud Ali Al Banna',
++  ),
++  Reciter(
++    'warsh/warsh_ibrahim_aldosary_128kbps',
++    'إبراهيم الدوسري (ورش)',
++    'Ibrahim Al Dosary (Warsh)',
++  ),
++  Reciter(
++    'warsh/warsh_yassin_al_jazaery_64kbps',
++    'ياسين الجزائري (ورش)',
++    'Yassin Al Jazaery (Warsh)',
++  ),
++];
++
++/// The reciter for a stored folder name, or the default when the saved value
++/// is missing or no longer offered.
++Reciter reciterForFolder(String? folder) {
++  for (final reciter in kReciters) {
++    if (reciter.folder == folder) return reciter;
++  }
++  return kReciters.firstWhere((r) => r.folder == kDefaultReciterFolder);
++}
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index 4993937..470d7c7 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -11,6 +11,8 @@ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+ import 'package:just_audio/just_audio.dart';
+ import 'package:just_audio_background/just_audio_background.dart';
+ import 'package:quran/quran.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import '../models/reciter.dart';
+ import '../widgets/glass_card.dart';
+ 
+ class QuranDownloaderScreen extends StatefulWidget {
+@@ -47,7 +49,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   double _progress = 0.0;
+   String _statusText = "Ready to download";
+ 
+-  final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
++  String _reciterFolder = kDefaultReciterFolder;
+ 
+   final AudioPlayer _audioPlayer = AudioPlayer();
+   final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
+@@ -61,6 +63,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   @override
+   void initState() {
+     super.initState();
++    _loadReciter();
+     _loadDownloadedPages();
+     _playerSubscriptions.add(
+       _audioPlayer.playerStateStream.listen((state) {
+@@ -129,6 +132,32 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     return entries;
+   }
+ 
++  Future<void> _loadReciter() async {
++    final prefs = await SharedPreferences.getInstance();
++    if (!mounted) return;
++    final reciter = reciterForFolder(prefs.getString('reciter_folder'));
++    if (reciter.folder != _reciterFolder) {
++      setState(() => _reciterFolder = reciter.folder);
++    }
++  }
++
++  Future<void> _setReciter(String folder) async {
++    if (folder == _reciterFolder) return;
++    setState(() => _reciterFolder = folder);
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.setString('reciter_folder', folder);
++  }
++
++  /// The default reciter keeps the flat `ayah_cache/` folder that earlier
++  /// versions wrote, so audio already on disk is still found and never
++  /// downloaded again. Every other reciter gets its own subfolder, so
++  /// switching reciter never plays another reciter's audio.
++  String _cacheDirFor(String basePath) {
++    return _reciterFolder == kDefaultReciterFolder
++        ? basePath
++        : '$basePath/$_reciterFolder';
++  }
++
+   void _updateStatus(String status, [double? progress]) {
+     if (!mounted) return;
+     setState(() {
+@@ -235,7 +264,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+ 
+     Directory cacheDir = await getApplicationSupportDirectory();
+     if (!mounted) return;
+-    String cacheDirPath = "${cacheDir.path}/ayah_cache";
++    final cacheDirPath = _cacheDirFor("${cacheDir.path}/ayah_cache");
+     await Directory(cacheDirPath).create(recursive: true);
+ 
+     List<String> audioFiles = [];
+@@ -315,7 +344,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+ 
+     Directory cacheDir = await getApplicationSupportDirectory();
+     if (!mounted) return;
+-    String cacheDirPath = "${cacheDir.path}/ayah_cache";
++    final cacheDirPath = _cacheDirFor("${cacheDir.path}/ayah_cache");
+     await Directory(cacheDirPath).create(recursive: true);
+ 
+     List<String> audioFiles = [];
+@@ -412,7 +441,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+       return filepath;
+     }
+     
+-    String urlStr = audioBaseUrl.replaceFirst("{surah}", surahStr).replaceFirst("{ayah}", ayahStr);
++    final urlStr =
++        'https://everyayah.com/data/$_reciterFolder/$surahStr$ayahStr.mp3';
+     try {
+       final response = await http.get(Uri.parse(urlStr));
+       if (response.statusCode == 200) {
+@@ -610,7 +640,32 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+             children: [
+               Icon(Icons.menu_book, size: 80, color: colorScheme.primary),
+               const SizedBox(height: 32),
+-              
++
++              GlassCard(
++                padding: const EdgeInsets.all(16),
++                child: DropdownMenu<String>(
++                  key: ValueKey('reciter_$_reciterFolder'),
++                  expandedInsets: EdgeInsets.zero,
++                  menuHeight: 320,
++                  enableFilter: true,
++                  requestFocusOnTap: true,
++                  label: const Text('القارئ'),
++                  leadingIcon: const Icon(Icons.record_voice_over_outlined),
++                  initialSelection: _reciterFolder,
++                  onSelected: (folder) {
++                    if (folder != null) _setReciter(folder);
++                  },
++                  dropdownMenuEntries: [
++                    for (final reciter in kReciters)
++                      DropdownMenuEntry<String>(
++                        value: reciter.folder,
++                        label: reciter.arabicName,
++                      ),
++                  ],
++                ),
++              ),
++              const SizedBox(height: 16),
++
+               GlassCard(
+                 padding: const EdgeInsets.all(4),
+                 child: Row(
+-- 
+2.34.1
+
+
+From b1e28609e98c82c0454ec82a56277950212c579d Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:30:54 +0200
+Subject: [PATCH 16/17] feat(audio): tag each download with its page and ayah
+ range
+
+The download list showed the page and ayah range inside one long title
+string. Each item now carries small chips instead: the mushaf page, and the
+ayah range on that page, one chip per surah when a page spans several. Range
+downloads get the page their first ayah sits on. Everything comes from the
+local quran data, so no network call is involved, and new items also store
+their surah number so the tags survive a restart. Older items keep working
+from their existing metadata.
+---
+ lib/screens/quran_downloader_screen.dart | 130 ++++++++++++++++++++---
+ 1 file changed, 116 insertions(+), 14 deletions(-)
+
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index 470d7c7..0ff619c 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -158,6 +158,63 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+         : '$basePath/$_reciterFolder';
+   }
+ 
++  /// The page and ayah-range tags for a downloaded item. Both come from the
++  /// local quran data, so the list never waits on the network to describe
++  /// what is already on disk.
++  List<String> _tagsFor(Map<String, dynamic> item) {
++    final tags = <String>[];
++
++    if (item['isRange'] != true) {
++      final pageNumber = item['pageNumber'] as int?;
++      if (pageNumber == null) return tags;
++      tags.add('صفحة $pageNumber');
++      try {
++        final segments = getPageData(pageNumber);
++        for (final segment in segments) {
++          final start = segment['start'] as int;
++          final end = segment['end'] as int;
++          final name = getSurahNameArabic(segment['surah'] as int);
++          tags.add(
++            segments.length > 1 ? '$name: آية $start-$end' : 'آية $start-$end',
++          );
++        }
++      } catch (e) {
++        debugPrint("Page tag error: $e");
++      }
++      return tags;
++    }
++
++    final surahNumber = _surahNumberOf(item);
++    final start = item['startAyah'] as int? ?? 0;
++    final end = item['endAyah'] as int? ?? 0;
++    if (surahNumber == null || start < 1 || end < start) return tags;
++
++    try {
++      final firstPage = getPageNumber(surahNumber, start);
++      final lastPage = getPageNumber(surahNumber, end);
++      tags.add(
++        firstPage == lastPage ? 'صفحة $firstPage' : 'صفحات $firstPage-$lastPage',
++      );
++      tags.add('آية $start-$end');
++    } catch (e) {
++      debugPrint("Range tag error: $e");
++    }
++    return tags;
++  }
++
++  /// Items saved before the surah number was stored keep it in their file id,
++  /// as `range_<surah>_<start>_<end>`.
++  int? _surahNumberOf(Map<String, dynamic> item) {
++    final stored = item['surahNumber'];
++    if (stored is int) return stored;
++    final fileId = item['fileId'] as String? ?? '';
++    if (fileId.startsWith('range_')) {
++      final parts = fileId.split('_');
++      if (parts.length >= 4) return int.tryParse(parts[1]);
++    }
++    return null;
++  }
++
+   void _updateStatus(String status, [double? progress]) {
+     if (!mounted) return;
+     setState(() {
+@@ -250,6 +307,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     _updateStatus("Reading page data...");
+     final pageData = _getPageMapping(pageNumber);
+     final ayahs = pageData['mapping'] as List<Map<String, int>>;
++    final surahNumber = pageData['surahNumber'] as int;
+     final surahName = pageData['surahName'] as String;
+     final startAyah = pageData['startAyah'] as int;
+     final endAyah = pageData['endAyah'] as int;
+@@ -297,6 +355,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+       final metadata = {
+         'isRange': false,
+         'pageNumber': pageNumber,
++        'surahNumber': surahNumber,
+         'surahName': surahName,
+         'startAyah': startAyah,
+         'endAyah': endAyah,
+@@ -375,6 +434,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+       final metadata = {
+         'isRange': true,
+         'pageNumber': null,
++        'surahNumber': surahNumber,
+         'surahName': surahName,
+         'startAyah': startAyah,
+         'endAyah': endAyah,
+@@ -424,6 +484,7 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     final last = pageData.last;
+     return {
+       'mapping': mapping,
++      'surahNumber': first['surah'] as int,
+       'surahName': getSurahNameArabic(first['surah'] as int),
+       'startAyah': first['start'] as int,
+       'endAyah': last['end'] as int,
+@@ -938,16 +999,10 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                   physics: const NeverScrollableScrollPhysics(),
+                   itemCount: _downloadedPages.length,
+                   itemBuilder: (context, index) {
+-                    final page = _downloadedPages[index];
+-                    final isRange = page['isRange'] ?? false;
+-                    final surahName = page['surahName'];
+-                    final startAyah = page['startAyah'];
+-                    final endAyah = page['endAyah'];
+-                    final fileId = page['fileId'];
+-                    
+-                    String title = isRange 
+-                        ? "$surahName (آية $startAyah إلى $endAyah)" 
+-                        : "$surahName ($startAyah-$endAyah) - صفحة ${page['pageNumber']}";
++                    final item = _downloadedPages[index];
++                    final surahName =
++                        item['surahName'] as String? ?? 'غير معروف';
++                    final fileId = item['fileId'];
+ 
+                     return Padding(
+                       padding: const EdgeInsets.only(bottom: 12.0),
+@@ -955,16 +1010,33 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                         padding: const EdgeInsets.all(12),
+                         child: ListTile(
+                           title: Text(
+-                            title,
+-                            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
++                            surahName,
++                            style: textTheme.titleMedium?.copyWith(
++                              fontWeight: FontWeight.bold,
++                            ),
++                          ),
++                          subtitle: Padding(
++                            padding: const EdgeInsets.only(top: 8),
++                            child: Wrap(
++                              spacing: 6,
++                              runSpacing: 6,
++                              children: [
++                                for (final tag in _tagsFor(item))
++                                  _TagChip(label: tag),
++                              ],
++                            ),
++                          ),
++                          trailing: Icon(
++                            Icons.play_circle_fill,
++                            color: colorScheme.primary,
++                            size: 32,
+                           ),
+-                          trailing: Icon(Icons.play_circle_fill, color: colorScheme.primary, size: 32),
+                           onTap: () async {
+                             Directory dir = await _getDownloadsDirectory();
+                             String path = "${dir.path}/$fileId.mp3";
+                             setState(() {
+                               _currentAudioPath = path;
+-                              _statusText = "جاهز لتشغيل $title";
++                              _statusText = "جاهز لتشغيل $surahName";
+                             });
+                             _playAudio();
+                           },
+@@ -982,3 +1054,33 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     );
+   }
+ }
++
++
++/// A small pill showing which page and ayah range a download covers.
++class _TagChip extends StatelessWidget {
++  final String label;
++
++  const _TagChip({required this.label});
++
++  @override
++  Widget build(BuildContext context) {
++    final colorScheme = Theme.of(context).colorScheme;
++    return Container(
++      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
++      decoration: BoxDecoration(
++        color: colorScheme.secondaryContainer.withValues(alpha: 0.35),
++        borderRadius: BorderRadius.circular(8),
++        border: Border.all(
++          color: colorScheme.secondary.withValues(alpha: 0.25),
++        ),
++      ),
++      child: Text(
++        label,
++        style: Theme.of(context).textTheme.labelSmall?.copyWith(
++          color: colorScheme.onSurface,
++          fontWeight: FontWeight.w600,
++        ),
++      ),
++    );
++  }
++}
+-- 
+2.34.1
+
+
+From 457adfa6c0db8c91bc31f684f43c8f82ba0b2b49 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:31:22 +0200
+Subject: [PATCH 17/17] chore(audio): drop the unused storage permission check
+
+It was never called, and the comment above the download flow already says
+the app writes only to its own directories, which need no permission.
+---
+ lib/screens/quran_downloader_screen.dart | 14 --------------
+ 1 file changed, 14 deletions(-)
+
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index 0ff619c..63413b1 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -5,7 +5,6 @@ import 'dart:io';
+ import 'package:flutter/material.dart';
+ import 'package:http/http.dart' as http;
+ import 'package:path_provider/path_provider.dart';
+-import 'package:permission_handler/permission_handler.dart';
+ import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+ import 'package:just_audio/just_audio.dart';
+@@ -225,19 +224,6 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     });
+   }
+ 
+-  Future<bool> _requestPermissions() async {
+-    if (Platform.isAndroid) {
+-      if (await Permission.manageExternalStorage.request().isGranted) {
+-        return true;
+-      }
+-      if (await Permission.storage.request().isGranted) {
+-        return true;
+-      }
+-      return false;
+-    }
+-    return true; // iOS handles permissions differently, but we'll assume true for this scope
+-  }
+-
+   Future<void> _startProcess() async {
+     FocusScope.of(context).unfocus();
+     
+-- 
+2.34.1
+
