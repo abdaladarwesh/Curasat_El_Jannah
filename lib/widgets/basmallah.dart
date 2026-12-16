@@ -3,7 +3,16 @@ import 'package:flutter/material.dart';
 
 class Basmallah extends StatefulWidget {
   int index;
-   Basmallah({super.key, required this.index });
+
+  /// The artwork is a solid black mask, so it must be tinted with the ink of
+  /// the page it is drawn on, otherwise it disappears on a dark page.
+  final Color inkColor;
+
+  Basmallah({
+    super.key,
+    required this.index,
+    this.inkColor = const Color(0xFF1B1C1A),
+  });
 
   @override
   State<Basmallah> createState() => _BasmallahState();
@@ -26,7 +35,7 @@ class _BasmallahState extends State<Basmallah> {
 
       Image.asset(
           "assets/images/Basmala.png",
-          color:Colors.black,
+          color: widget.inkColor,
           width: MediaQuery.of(context).size.width*.4,
         ),
       ),

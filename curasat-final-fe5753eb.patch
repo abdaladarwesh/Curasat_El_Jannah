@@ -1,0 +1,5578 @@
+diff --git a/AUDIT.md b/AUDIT.md
+new file mode 100644
+index 0000000..9880ab7
+--- /dev/null
++++ b/AUDIT.md
+@@ -0,0 +1,36 @@
++# Code audit: performance and lifecycle
++
++Read of `lib/` on 2026-12-15, before any change. Ordered by how much each item
++costs on a low-end phone (Realme C61, release build).
++
++Severity: **high** = visible jank or a crash risk, **medium** = wasted work the
++user can feel, **low** = cleanup.
++
++| # | File | Area | Problem | Severity |
++|---|------|------|---------|----------|
++| 1 | `lib/screens/home_shell.dart` | startup, memory | `IndexedStack` builds all six tabs at startup, so dashboard, checklist, analytics, downloader, mushaf and profile are all built and kept alive. Every tab's `GlassCard`s stay mounted too. | high |
++| 2 | `lib/widgets/glass_card.dart` | every screen | Each `GlassCard` wraps its child in `BackdropFilter` with a 20px blur, and a new `ImageFilter` is allocated on every build. There are dozens of them per tab. Backdrop blur is the most expensive thing the app asks the GPU to do on every frame while scrolling. | high |
++| 3 | `lib/screens/checklist_screen.dart` | behaviour sliders | The whole screen `Provider.of`s `ChecklistProvider`, and the slider's `onChanged` writes the provider on every drag tick. Each tick rebuilds the full checklist tree and writes six `SharedPreferences` keys. | high |
++| 4 | `lib/screens/quran_downloader_screen.dart` | network | Page mode fetches `api.alquran.cloud/v1/page/{n}` and range mode fetches `/v1/surah/{n}` only for metadata (surah name, ayah count, page mapping), even when the audio is already cached. The app already ships the same data locally in the `quran` package. | high |
++| 5 | `lib/screens/mushaf_screen.dart` | search | `searchWords()` scans all 6,236 ayahs synchronously on the main isolate on every keystroke, inside `setState`. | medium |
++| 6 | `lib/screens/athkar_screen.dart` | progress saving | Every tap on a zekr card writes three `SharedPreferences` keys and syncs the provider, which writes six more. | medium |
++| 7 | `lib/screens/quran_downloader_screen.dart` | lifecycle | `setState` after `await` without a `mounted` check in `_processPage` / `_processAyahRange`; a download that finishes after the tab is gone throws. | medium |
++| 8 | `lib/screens/quran_downloader_screen.dart` | lifecycle | `playerStateStream`, `durationStream` and `positionStream` subscriptions are never stored or cancelled; `setAudioSource` failures are unhandled, so a missing or corrupt file throws into the download flow. | medium |
++| 9 | `lib/screens/mushaf_screen.dart` | lifecycle | The search `TextEditingController` is never disposed (the widget has no `dispose`). If the asset JSON fails to load, `isLoading` stays `true` and the screen spins forever with no error state. | medium |
++| 10 | `lib/providers/checklist_provider.dart` | storage | `_saveAll()` rewrites six preference keys per toggle, and the whole history map is re-encoded to one string. | medium |
++| 11 | `lib/screens/quran_page.dart` | unused params | `jsonData`, `shouldHighlightText` and `highlightVerse` are passed but never used. | low |
++| 12 | `lib/screens/analytics_screen.dart`, `mushaf_screen.dart`, `quran_page.dart` | logging | `print()` calls in release builds. | low |
++| 13 | `lib/providers/theme_provider.dart` vs `user_provider.dart` | state | Night mode is stored twice (`theme_pref` and `night_mode`); only `ThemeProvider` is read by the app. | low |
++
++## Fixed in this branch
++
++1, 2, 3, 4, 5, 6, 7, 8, 9, 12. The blur radius itself also came down from 20
++to 10 once he approved the change.
++
++## Not fixed, and why
++
++- **10.** Coalescing the six writes into one key changes the on-disk format of
++  saved progress. Not worth risking his existing data without his say-so.
++- **11.** Removing the parameters touches the call site in `mushaf_screen.dart`;
++  harmless as it is.
++- **13.** Two sources for one setting needs a migration decision from him.
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 9387e41..0c1223c 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -35,6 +35,7 @@
+         <!-- audio_service / just_audio_background -->
+         <service android:name="com.ryanheise.audioservice.AudioService"
+             android:foregroundServiceType="mediaPlayback"
++            android:stopWithTask="false"
+             android:exported="true">
+             <intent-filter>
+                 <action android:name="android.media.browse.MediaBrowserService" />
+diff --git a/android/settings.gradle.kts b/android/settings.gradle.kts
+index ca7fe06..88b6b1e 100644
+--- a/android/settings.gradle.kts
++++ b/android/settings.gradle.kts
+@@ -23,4 +23,17 @@ plugins {
+     id("org.jetbrains.kotlin.android") version "2.2.20" apply false
+ }
+ 
++// The ffmpeg_kit_flutter_new plugin depends on ffmpeg-kit-full-gpl, which
++// carries 42 MB of native code per ABI. The app only concatenates mp3 files,
++// so swap in the audio build (19.6 MB per ABI, same Java API) for every
++// project, including the plugin's own.
++gradle.beforeProject {
++    configurations.all {
++        resolutionStrategy.dependencySubstitution {
++            substitute(module("com.antonkarpenko:ffmpeg-kit-full-gpl"))
++                .using(module("com.antonkarpenko:ffmpeg-kit-audio:2.2.1"))
++        }
++    }
++}
++
+ include(":app")
+diff --git a/lib/models/reciter.dart b/lib/models/reciter.dart
+new file mode 100644
+index 0000000..09d254a
+--- /dev/null
++++ b/lib/models/reciter.dart
+@@ -0,0 +1,131 @@
++/// A reciter available on everyayah.com.
++///
++/// [folder] is the real folder name under `https://everyayah.com/data/`, taken
++/// from everyayah's own list (`data/recitations.js`) and checked against the
++/// server. Do not rename these by hand: a wrong folder means silent 404s for
++/// every ayah.
++class Reciter {
++  final String folder;
++  final String arabicName;
++  final String englishName;
++
++  const Reciter(this.folder, this.arabicName, this.englishName);
++}
++
++/// The reciter earlier versions always used, and still the default.
++const String kDefaultReciterFolder = 'Yasser_Ad-Dussary_128kbps';
++
++/// The reciters offered in the app, in the order they were requested.
++///
++/// Bitrates: the standard Hafs murattal recording at 128kbps where everyayah
++/// has one, otherwise the closest sensible bitrate that actually serves files.
++/// The two Warsh riwayahs keep their warsh/ folders.
++const List<Reciter> kReciters = [
++  Reciter(
++    'Abdul_Basit_Murattal_64kbps',
++    'عبد الباسط عبد الصمد',
++    'Abdul Basit Abdul Samad',
++  ),
++  Reciter(
++    'Abdullaah_3awwaad_Al-Juhaynee_128kbps',
++    'عبد الله عواد الجهني',
++    'Abdullaah Awaad Al-Juhaynee',
++  ),
++  Reciter('Abdullah_Basfar_64kbps', 'عبد الله بصفر', 'Abdullah Basfar'),
++  Reciter('Abdullah_Matroud_128kbps', 'عبد الله مطرود', 'Abdullah Matroud'),
++  Reciter(
++    'Abdurrahmaan_As-Sudais_64kbps',
++    'عبد الرحمن السديس',
++    'Abdurrahmaan As-Sudais',
++  ),
++  Reciter(
++    'Abu_Bakr_Ash-Shaatree_128kbps',
++    'أبو بكر الشاطري',
++    'Abu Bakr Ash-Shaatree',
++  ),
++  Reciter('Ahmed_Neana_128kbps', 'أحمد نعينع', 'Ahmed Neana'),
++  Reciter(
++    'ahmed_ibn_ali_al_ajamy_128kbps',
++    'أحمد بن علي العجمي',
++    'Ahmed Ibn Ali Al-Ajamy',
++  ),
++  Reciter('Akram_AlAlaqimy_128kbps', 'أكرم العلاقمي', 'Akram AlAlaqimy'),
++  Reciter('Alafasy_128kbps', 'مشاري العفاسي', 'Alafasy'),
++  Reciter(
++    'Ali_Hajjaj_AlSuesy_128kbps',
++    'علي حجاج السويسي',
++    'Ali Hajjaj AlSuesy',
++  ),
++  Reciter('Ali_Jaber_64kbps', 'علي جابر', 'Ali Jaber'),
++  Reciter('Ayman_Sowaid_64kbps', 'أيمن سويد', 'Ayman Sowaid'),
++  Reciter('Fares_Abbad_64kbps', 'فارس عباد', 'Fares Abbad'),
++  Reciter('Ghamadi_40kbps', 'سعد الغامدي', 'Ghamadi'),
++  Reciter('Hani_Rifai_64kbps', 'هاني الرفاعي', 'Hani Rifai'),
++  Reciter('Hudhaify_128kbps', 'علي الحذيفي', 'Hudhaify'),
++  Reciter('Husary_128kbps', 'محمود خليل الحصري', 'Al Husary'),
++  Reciter('Ibrahim_Akhdar_32kbps', 'إبراهيم الأخضر', 'Ibrahim Akhdar'),
++  Reciter('Karim_Mansoori_40kbps', 'كريم منصوري', 'Karim Mansoori'),
++  Reciter(
++    'Khaalid_Abdullaah_al-Qahtaanee_192kbps',
++    'خالد عبد الله القحطاني',
++    'Khaalid Abdullaah Al-Qahtaanee',
++  ),
++  Reciter('MaherAlMuaiqly128kbps', 'ماهر المعيقلي', 'Maher AlMuaiqly'),
++  Reciter(
++    'Minshawy_Murattal_128kbps',
++    'محمد صديق المنشاوي',
++    'Al Minshawy',
++  ),
++  Reciter(
++    'Mohammad_al_Tablaway_128kbps',
++    'محمد الطبلاوي',
++    'Mohammad Al Tablaway',
++  ),
++  Reciter(
++    'Muhammad_AbdulKareem_128kbps',
++    'محمد عبد الكريم',
++    'Muhammad AbdulKareem',
++  ),
++  Reciter('Muhammad_Ayyoub_128kbps', 'محمد أيوب', 'Muhammad Ayyoub'),
++  Reciter('Muhammad_Jibreel_128kbps', 'محمد جبريل', 'Muhammad Jibreel'),
++  Reciter('Muhsin_Al_Qasim_192kbps', 'محسن القاسم', 'Muhsin Al Qasim'),
++  Reciter('Mustafa_Ismail_48kbps', 'مصطفى إسماعيل', 'Mustafa Ismail'),
++  Reciter('Nasser_Alqatami_128kbps', 'ناصر القطامي', 'Nasser Alqatami'),
++  Reciter('Parhizgar_48kbps', 'شهريار برهيزكار', 'Parhizgar'),
++  Reciter('Sahl_Yassin_128kbps', 'سهل ياسين', 'Sahl Yassin'),
++  Reciter(
++    'Salaah_AbdulRahman_Bukhatir_128kbps',
++    'صلاح عبد الرحمن بوخاطر',
++    'Salaah AbdulRahman Bukhatir',
++  ),
++  Reciter('Salah_Al_Budair_128kbps', 'صلاح البدير', 'Salah Al Budair'),
++  Reciter('Saood_ash-Shuraym_128kbps', 'سعود الشريم', 'Saood Ash-Shuraym'),
++  Reciter('Yaser_Salamah_128kbps', 'ياسر سلامة', 'Yaser Salamah'),
++  Reciter('Yasser_Ad-Dussary_128kbps', 'ياسر الدوسري', 'Yasser Ad-Dussary'),
++  Reciter('aziz_alili_128kbps', 'عزيز عليلي', 'Aziz Alili'),
++  Reciter('khalefa_al_tunaiji_64kbps', 'خليفة الطنيجي', 'Khalefa Al Tunaiji'),
++  Reciter(
++    'mahmoud_ali_al_banna_32kbps',
++    'محمود علي البنا',
++    'Mahmoud Ali Al Banna',
++  ),
++  Reciter(
++    'warsh/warsh_ibrahim_aldosary_128kbps',
++    'إبراهيم الدوسري (ورش)',
++    'Ibrahim Al Dosary (Warsh)',
++  ),
++  Reciter(
++    'warsh/warsh_yassin_al_jazaery_64kbps',
++    'ياسين الجزائري (ورش)',
++    'Yassin Al Jazaery (Warsh)',
++  ),
++];
++
++/// The reciter for a stored folder name, or the default when the saved value
++/// is missing or no longer offered.
++Reciter reciterForFolder(String? folder) {
++  for (final reciter in kReciters) {
++    if (reciter.folder == folder) return reciter;
++  }
++  return kReciters.firstWhere((r) => r.folder == kDefaultReciterFolder);
++}
+diff --git a/lib/screens/analytics_screen.dart b/lib/screens/analytics_screen.dart
+index 508077b..981a039 100644
+--- a/lib/screens/analytics_screen.dart
++++ b/lib/screens/analytics_screen.dart
+@@ -432,7 +432,6 @@ class _PrayerLocationCard extends StatelessWidget {
+   Widget build(BuildContext context) {
+     final textTheme = Theme.of(context).textTheme;
+     final total = checklist.prayers.where((p) => p.isCompleted).length;
+-    print(total);
+     final mosquePercent = total > 0
+         ? ((checklist.mosquePrayers / total) * 100).round()
+         : 0;
+diff --git a/lib/screens/athkar_screen.dart b/lib/screens/athkar_screen.dart
+index 2cbe3d6..b88eef6 100644
+--- a/lib/screens/athkar_screen.dart
++++ b/lib/screens/athkar_screen.dart
+@@ -1,3 +1,4 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+@@ -23,6 +24,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
+ 
+   final ScrollController _scrollController = ScrollController();
+   final Map<int, GlobalKey> _itemKeys = {};
++  Timer? _saveDebounce;
+ 
+   @override
+   void initState() {
+@@ -32,10 +34,23 @@ class _AthkarScreenState extends State<AthkarScreen> {
+ 
+   @override
+   void dispose() {
++    if (_saveDebounce?.isActive ?? false) {
++      _saveDebounce!.cancel();
++      // Flush the counts we already have; the provider sync needs a context
++      // that is about to go away, and it has been kept current on every tap.
++      _writeProgress();
++    }
+     _scrollController.dispose();
+     super.dispose();
+   }
+ 
++  /// Counting a zekr is a rapid tap gesture, so the writes are coalesced into
++  /// one per pause instead of three preference writes per tap.
++  void _scheduleSave() {
++    _saveDebounce?.cancel();
++    _saveDebounce = Timer(const Duration(milliseconds: 400), _writeProgress);
++  }
++
+   Future<void> _loadAllAthkarAndProgress() async {
+     try {
+       // 1. Load Morning Athkar
+@@ -119,7 +134,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
+     }
+   }
+ 
+-  Future<void> _saveProgress() async {
++  Future<void> _writeProgress() async {
+     try {
+       final prefs = await SharedPreferences.getInstance();
+       final today = DateTime.now().toIso8601String().substring(0, 10);
+@@ -131,8 +146,15 @@ class _AthkarScreenState extends State<AthkarScreen> {
+ 
+       final messaCounts = _messaAthkar.map((e) => e['currentCount'] as int).toList();
+       await prefs.setString('athkar_messa_progress_counts', json.encode(messaCounts));
++    } catch (e) {
++      debugPrint("Error saving progress: $e");
++    }
++  }
+ 
+-      // Sync progress to the global ChecklistProvider
++  /// Keeps the checklist cards in step with the counter right away, without
++  /// touching the disk on every tap.
++  void _syncCompletion() {
++    try {
+       if (mounted) {
+         final provider = Provider.of<ChecklistProvider>(context, listen: false);
+ 
+@@ -147,7 +169,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
+         provider.setAthkarCompleted(1, isMessaCompleted);
+       }
+     } catch (e) {
+-      debugPrint("Error saving progress: $e");
++      debugPrint("Error syncing athkar completion: $e");
+     }
+   }
+ 
+@@ -166,7 +188,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
+         HapticFeedback.lightImpact();
+       }
+ 
+-      _saveProgress();
++      _syncCompletion();
++      _scheduleSave();
+     }
+   }
+ 
+@@ -176,7 +199,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
+         item['currentCount'] = 0;
+       });
+       HapticFeedback.selectionClick();
+-      _saveProgress();
++      _syncCompletion();
++      _scheduleSave();
+     }
+   }
+ 
+@@ -213,7 +237,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
+                   }
+                 });
+                 HapticFeedback.mediumImpact();
+-                _saveProgress();
++                _syncCompletion();
++                _scheduleSave();
+               },
+               child: Text(
+                 'إعادة تعيين',
+diff --git a/lib/screens/checklist_screen.dart b/lib/screens/checklist_screen.dart
+index c41dd7e..5e8d2f1 100644
+--- a/lib/screens/checklist_screen.dart
++++ b/lib/screens/checklist_screen.dart
+@@ -488,56 +488,14 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
+               child: Column(
+                 children: List.generate(checklist.behaviors.length, (index) {
+                   final behavior = checklist.behaviors[index];
+-                  final percent = (behavior.value * 100).round();
+                   return Padding(
+                     padding: const EdgeInsets.only(bottom: 16),
+-                    child: Column(
+-                      children: [
+-                        Row(
+-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+-                          children: [
+-                            Text(
+-                              '٪$percent',
+-                              style: textTheme.labelLarge?.copyWith(
+-                                color: Theme.of(context).colorScheme.secondary,
+-                              ),
+-                            ),
+-                            Column(
+-                              crossAxisAlignment: CrossAxisAlignment.end,
+-                              children: [
+-                                Text(behavior.name, style: textTheme.bodyLarge),
+-                                Text("يستحسن السؤال على هذه النسبة"),
+-                              ],
+-                            ),
+-                          ],
+-                        ),
+-                        const SizedBox(height: 8),
+-                        SliderTheme(
+-                          data: SliderThemeData(
+-                            activeTrackColor: Theme.of(
+-                              context,
+-                            ).colorScheme.primaryContainer,
+-                            inactiveTrackColor: Theme.of(
+-                              context,
+-                            ).colorScheme.surfaceContainerHighest,
+-                            thumbColor: Theme.of(
+-                              context,
+-                            ).colorScheme.primaryContainer,
+-                            trackHeight: 4,
+-                            thumbShape: const RoundSliderThumbShape(
+-                              enabledThumbRadius: 8,
+-                            ),
+-                            overlayShape: const RoundSliderOverlayShape(
+-                              overlayRadius: 16,
+-                            ),
+-                          ),
+-                          child: Slider(
+-                            value: behavior.value,
+-                            onChanged: (v) =>
+-                                checklist.setBehaviorValue(index, v),
+-                          ),
+-                        ),
+-                      ],
++                    child: _BehaviorSlider(
++                      key: ValueKey(behavior.name),
++                      name: behavior.name,
++                      value: behavior.value,
++                      onChanged: (value) =>
++                          checklist.setBehaviorValue(index, value),
+                     ),
+                   );
+                 }),
+@@ -722,3 +680,87 @@ class AyahContainer extends StatelessWidget {
+     );
+   }
+ }
++
++/// Keeps the drag local to this card and reports the value once, when the
++/// finger lifts. Writing the provider on every drag tick rebuilt the whole
++/// checklist screen and saved six preferences per frame.
++class _BehaviorSlider extends StatefulWidget {
++  final String name;
++  final double value;
++  final ValueChanged<double> onChanged;
++
++  const _BehaviorSlider({
++    super.key,
++    required this.name,
++    required this.value,
++    required this.onChanged,
++  });
++
++  @override
++  State<_BehaviorSlider> createState() => _BehaviorSliderState();
++}
++
++class _BehaviorSliderState extends State<_BehaviorSlider> {
++  late double _value = widget.value;
++  bool _isDragging = false;
++
++  @override
++  void didUpdateWidget(covariant _BehaviorSlider oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    // Take a value that changed elsewhere, but never fight the finger.
++    if (!_isDragging && widget.value != oldWidget.value) {
++      _value = widget.value;
++    }
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final textTheme = Theme.of(context).textTheme;
++    final percent = (_value * 100).round();
++
++    return Column(
++      children: [
++        Row(
++          mainAxisAlignment: MainAxisAlignment.spaceBetween,
++          children: [
++            Text(
++              '٪$percent',
++              style: textTheme.labelLarge?.copyWith(
++                color: Theme.of(context).colorScheme.secondary,
++              ),
++            ),
++            Column(
++              crossAxisAlignment: CrossAxisAlignment.end,
++              children: [
++                Text(widget.name, style: textTheme.bodyLarge),
++                const Text("يستحسن السؤال على هذه النسبة"),
++              ],
++            ),
++          ],
++        ),
++        const SizedBox(height: 8),
++        SliderTheme(
++          data: SliderThemeData(
++            activeTrackColor: Theme.of(context).colorScheme.primaryContainer,
++            inactiveTrackColor: Theme.of(
++              context,
++            ).colorScheme.surfaceContainerHighest,
++            thumbColor: Theme.of(context).colorScheme.primaryContainer,
++            trackHeight: 4,
++            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
++            overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
++          ),
++          child: Slider(
++            value: _value.clamp(0.0, 1.0),
++            onChangeStart: (_) => _isDragging = true,
++            onChanged: (value) => setState(() => _value = value),
++            onChangeEnd: (value) {
++              _isDragging = false;
++              widget.onChanged(value);
++            },
++          ),
++        ),
++      ],
++    );
++  }
++}
+diff --git a/lib/screens/home_shell.dart b/lib/screens/home_shell.dart
+index 7a9688e..6882970 100644
+--- a/lib/screens/home_shell.dart
++++ b/lib/screens/home_shell.dart
+@@ -42,7 +42,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+     }
+   }
+ 
+-  final List<Widget> _screens = const [
++  static const List<Widget> _screens = [
+     DashboardScreen(),
+     ChecklistScreen(),
+     AnalyticsScreen(),
+@@ -51,6 +51,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+     ProfileScreen(),
+   ];
+ 
++  /// Tabs are built the first time they are opened. Without this the
++  /// IndexedStack builds all six screens (and every GlassCard in them) on the
++  /// first frame, which is most of the startup cost on a slow phone.
++  final Set<int> _openedTabs = {0};
++
+   final List<_NavItem> _navItems = const [
+     _NavItem(
+       icon: Icons.dashboard_outlined,
+@@ -86,9 +91,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final checklistProvider = context.watch<ChecklistProvider>();
++    // Only the selected tab is needed here, so a prayer toggle or a slider
++    // drag no longer rebuilds the whole shell.
++    final currentIndex = context.select<ChecklistProvider, int>(
++      (provider) => provider.currentTabIndex,
++    );
+     final uiState = context.watch<UiStateProvider>();
+-    final currentIndex = checklistProvider.currentTabIndex;
++    _openedTabs.add(currentIndex);
+ 
+     // Determine if the app bar should be shown
+     final showAppBar = currentIndex != 4;
+@@ -123,7 +132,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+         ),
+         scrollBehavior: const BottomBarScrollBehavior(hideOnScroll: true),
+         showIcon: false,
+-        body: IndexedStack(index: currentIndex, children: _screens),
++        body: IndexedStack(
++          index: currentIndex,
++          children: List<Widget>.generate(
++            _screens.length,
++            (index) => _openedTabs.contains(index)
++                ? _screens[index]
++                : const SizedBox.shrink(),
++          ),
++        ),
+         child: AnimatedSlide(
+           offset: uiState.showOverlays ? Offset.zero : const Offset(0, 1.5),
+           duration: const Duration(milliseconds: 300),
+@@ -163,11 +180,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
+                     final isActive = currentIndex == index;
+                     return GestureDetector(
+                       onTap: () {
++                        final provider = context.read<ChecklistProvider>();
+                         if (index == 0 && currentIndex != index) {
+-                          context.read<ChecklistProvider>().nextQuote();
++                          provider.nextQuote();
+                         }
+-                        checklistProvider.setScrollToSection("prayers");
+-                        checklistProvider.setTabIndex(index);
++                        provider.setScrollToSection("prayers");
++                        provider.setTabIndex(index);
+                       },
+                       behavior: HitTestBehavior.opaque,
+                       child: Padding(
+diff --git a/lib/screens/mushaf_screen.dart b/lib/screens/mushaf_screen.dart
+index a2d3789..1b228ec 100644
+--- a/lib/screens/mushaf_screen.dart
++++ b/lib/screens/mushaf_screen.dart
+@@ -1,10 +1,14 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'package:curasat_eljana/screens/quran_page.dart';
++import 'package:flutter/foundation.dart';
+ import 'package:easy_container/easy_container.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_html/flutter_html.dart';
+ import 'package:quran/quran.dart';
++import 'package:curasat_eljana/services/quran_search.dart';
++import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:string_validator/string_validator.dart';
+ 
+ class MushafScreen extends StatefulWidget {
+@@ -15,19 +19,52 @@ class MushafScreen extends StatefulWidget {
+ }
+ 
+ class _MushafScreenState extends State<MushafScreen> {
+-  TextEditingController _textEditingController = TextEditingController();
++  final TextEditingController _textEditingController = TextEditingController();
+   dynamic widgejsonData;
+   dynamic quarterjsonData;
+   bool isLoading = true;
++  String? loadError;
++  bool _resumeChecked = false;
++  int? _juzFilter;
++  int? _hizbFilter;
+   dynamic filterdData;
+   String searchQuery = "";
+   List pageNumbers = [];
+   var ayahFilterd;
++  Timer? _searchDebounce;
+ 
+   @override
+   void initState() {
+     super.initState();
+     loadJsonAsset();
++    _resumeLastPage();
++  }
++
++  /// Opens the page he stopped on straight away, so the mushaf tab shows the
++  /// mushaf instead of a spinner and a list.
++  Future<void> _resumeLastPage() async {
++    final prefs = await SharedPreferences.getInstance();
++    final lastPage = prefs.getInt('mushaf_last_page');
++    if (!mounted) return;
++    setState(() {
++      _resumeChecked = true;
++    });
++    if (lastPage == null) return;
++    _openPage(lastPage);
++  }
++
++  void _openPage(int pageNumber) {
++    Navigator.push(
++      context,
++      MaterialPageRoute(
++        builder: (context) => QuranViewPage(
++          shouldHighlightText: false,
++          highlightVerse: "",
++          jsonData: widgejsonData,
++          pageNumber: pageNumber,
++        ),
++      ),
++    );
+   }
+ 
+   String stringToArabicIndicNumbers(String input) {
+@@ -53,6 +90,12 @@ class _MushafScreenState extends State<MushafScreen> {
+   }
+ 
+   Future<void> loadJsonAsset() async {
++    if (loadError != null && mounted) {
++      setState(() {
++        loadError = null;
++        isLoading = true;
++      });
++    }
+     try {
+       final String jsonString = await rootBundle.loadString(
+         'assets/json/surahs.json',
+@@ -72,7 +115,65 @@ class _MushafScreenState extends State<MushafScreen> {
+       }
+     } catch (e) {
+       debugPrint("Error loading quran json: $e");
++      if (mounted) {
++        setState(() {
++          loadError = 'تعذر تحميل بيانات المصحف.';
++          isLoading = false;
++        });
++      }
++    }
++  }
++
++  @override
++  void dispose() {
++    _searchDebounce?.cancel();
++    _textEditingController.dispose();
++    super.dispose();
++  }
++
++  /// The ayah scan walks the whole Quran, so it runs in a background isolate
++  /// and only after the typing pauses. Before this it ran on the main isolate
++  /// inside setState on every keystroke.
++  void _onSearchChanged(String value) {
++    _searchDebounce?.cancel();
++
++    if (value.isEmpty) {
++      setState(() {
++        searchQuery = '';
++        filterdData = widgejsonData;
++        pageNumbers.clear();
++        ayahFilterd = null;
++      });
++      return;
+     }
++
++    setState(() {
++      searchQuery = value;
++      pageNumbers.clear();
++      if (isInt(value) && toInt(value) > 0 && toInt(value) < 605) {
++        pageNumbers.add(toInt(value));
++      }
++    });
++
++    if (value.length < 2 && !value.contains(' ')) return;
++
++    _searchDebounce = Timer(const Duration(milliseconds: 250), () async {
++      final result = await compute(searchAyahs, {
++        'query': value,
++        'juz': _juzFilter,
++        'hizb': _hizbFilter,
++      });
++      if (!mounted || searchQuery != value) return;
++      final asNumber = int.tryParse(value);
++      setState(() {
++        ayahFilterd = result;
++        filterdData = widgejsonData.where((sura) {
++          final number = sura['number'] as int;
++          if (asNumber != null && number == asNumber) return true;
++          return getSurahNameArabic(number).contains(value);
++        }).toList();
++      });
++    });
+   }
+ 
+   // A helper method to keep your code clean and reusable for the dividers
+@@ -97,10 +198,36 @@ class _MushafScreenState extends State<MushafScreen> {
+ 
+   @override
+   Widget build(BuildContext context) {
++    if (!_resumeChecked) {
++      // No spinner: the resumed page is pushed on the next frame.
++      return const Scaffold(body: SizedBox.shrink());
++    }
++
+     if (isLoading) {
+       return const Scaffold(body: Center(child: CircularProgressIndicator()));
+     }
+ 
++    if (loadError != null) {
++      return Scaffold(
++        body: Center(
++          child: Padding(
++            padding: const EdgeInsets.all(24),
++            child: Column(
++              mainAxisSize: MainAxisSize.min,
++              children: [
++                Text(loadError!, textAlign: TextAlign.center),
++                const SizedBox(height: 12),
++                TextButton(
++                  onPressed: loadJsonAsset,
++                  child: const Text('إعادة المحاولة'),
++                ),
++              ],
++            ),
++          ),
++        ),
++      );
++    }
++
+     return Scaffold(
+       body: SafeArea(
+         child: Column(
+@@ -111,37 +238,7 @@ class _MushafScreenState extends State<MushafScreen> {
+               child: TextField(
+                 controller: _textEditingController,
+                 textDirection: TextDirection.rtl,
+-                onChanged: (value) {
+-                  setState(() {
+-                    searchQuery = value;
+-                  });
+-
+-                  if (value.isEmpty) {
+-                    filterdData = widgejsonData;
+-                    pageNumbers.clear();
+-                    ayahFilterd = null;
+-                    setState(() {});
+-                  } else {
+-                    if (isInt(searchQuery) &&
+-                        toInt(searchQuery) < 605 &&
+-                        toInt(searchQuery) > 0) {
+-                      pageNumbers.clear(); // Clear previous so it doesn't stack
+-                      pageNumbers.add(toInt(searchQuery));
+-                    } else {
+-                      pageNumbers.clear();
+-                    }
+-
+-                    if (searchQuery.length >= 2 || searchQuery.contains(" ")) {
+-                      setState(() {
+-                        ayahFilterd = searchWords(searchQuery);
+-                        filterdData = widgejsonData.where((sura) {
+-                          final suraName = getSurahNameArabic(sura['number']);
+-                          return suraName.contains(searchQuery);
+-                        }).toList();
+-                      });
+-                    }
+-                  }
+-                },
++                onChanged: _onSearchChanged,
+                 textInputAction: TextInputAction.search,
+                 decoration: InputDecoration(
+                   hintText: "ابحث",
+@@ -170,6 +267,59 @@ class _MushafScreenState extends State<MushafScreen> {
+               ),
+             ),
+ 
++            // Filters: juz and hizb
++            Padding(
++              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
++              child: Directionality(
++                textDirection: TextDirection.rtl,
++                child: Row(
++                  children: [
++                    Expanded(
++                      child: DropdownMenu<int>(
++                        key: ValueKey('juz_$_juzFilter'),
++                        expandedInsets: EdgeInsets.zero,
++                        menuHeight: 280,
++                        label: const Text('الجزء'),
++                        initialSelection: _juzFilter ?? 0,
++                        onSelected: (value) {
++                          setState(() {
++                            _juzFilter = (value == null || value == 0) ? null : value;
++                          });
++                          _onSearchChanged(searchQuery);
++                        },
++                        dropdownMenuEntries: [
++                          const DropdownMenuEntry<int>(value: 0, label: 'الكل'),
++                          for (var juz = 1; juz <= 30; juz++)
++                            DropdownMenuEntry<int>(value: juz, label: '$juz'),
++                        ],
++                      ),
++                    ),
++                    const SizedBox(width: 8),
++                    Expanded(
++                      child: DropdownMenu<int>(
++                        key: ValueKey('hizb_$_hizbFilter'),
++                        expandedInsets: EdgeInsets.zero,
++                        menuHeight: 280,
++                        label: const Text('الحزب'),
++                        initialSelection: _hizbFilter ?? 0,
++                        onSelected: (value) {
++                          setState(() {
++                            _hizbFilter = (value == null || value == 0) ? null : value;
++                          });
++                          _onSearchChanged(searchQuery);
++                        },
++                        dropdownMenuEntries: [
++                          const DropdownMenuEntry<int>(value: 0, label: 'الكل'),
++                          for (var hizb = 1; hizb <= 60; hizb++)
++                            DropdownMenuEntry<int>(value: hizb, label: '$hizb'),
++                        ],
++                      ),
++                    ),
++                  ],
++                ),
++              ),
++            ),
++
+             // 2. SCROLLABLE CONTENT (Everything scrolls together)
+             Expanded(
+               child: SingleChildScrollView(
+@@ -203,9 +353,7 @@ class _MushafScreenState extends State<MushafScreen> {
+                                   subtitle: Text(
+                                     'صفحة: ${stringToArabicIndicNumbers(pageNumbers[index].toString())}',
+                                   ),
+-                                  onTap: () {
+-                                    print('Tapped page ${pageNumbers[index]}');
+-                                  },
++                                  onTap: () => _openPage(pageNumbers[index]),
+                                 ),
+                               ),
+                             ),
+@@ -270,16 +418,20 @@ class _MushafScreenState extends State<MushafScreen> {
+ 
+                     // --- AYAHS SECTION ---
+                     if (ayahFilterd != null &&
+-                        ayahFilterd['occurences'] > 0) ...[
+-                      _buildSectionHeader("آيات"),
++                        (ayahFilterd['total'] as int? ?? 0) > 0) ...[
++                      _buildSectionHeader(
++                        "آيات (${ayahFilterd['shown']} من ${ayahFilterd['total']})",
++                      ),
+                       ListView.separated(
+                         physics: const NeverScrollableScrollPhysics(),
+                         shrinkWrap: true,
+-                        itemCount: ayahFilterd['occurences'] > 10
+-                            ? 10
+-                            : ayahFilterd['occurences'],
++                        itemCount: (ayahFilterd['result'] as List).length,
+                         itemBuilder: (context, index) {
+-                          var ayahResult = ayahFilterd['result'][index];
++                          final ayahResult =
++                              (ayahFilterd['result'] as List)[index]
++                                  as Map<String, int>;
++                          final surahNumber = ayahResult['surah'] as int;
++                          final verseNumber = ayahResult['verse'] as int;
+                           return Directionality(
+                             textDirection: TextDirection.rtl,
+                             child: ListTile(
+@@ -287,17 +439,35 @@ class _MushafScreenState extends State<MushafScreen> {
+                                 child: Icon(Icons.format_quote),
+                               ),
+                               title: Text(
+-                                "سورة ${getSurahNameArabic(ayahResult['surah'])}",
++                                "سورة ${getSurahNameArabic(surahNumber)} - آية $verseNumber",
+                               ),
+-                              subtitle: Text(
+-                                getVerse(
+-                                  ayahResult['surah'],
+-                                  ayahResult['verse'],
+-                                ),
++                              subtitle: Column(
++                                crossAxisAlignment: CrossAxisAlignment.start,
++                                children: [
++                                  Text(
++                                    getVerse(surahNumber, verseNumber),
++                                  ),
++                                  const SizedBox(height: 6),
++                                  Wrap(
++                                    spacing: 6,
++                                    runSpacing: 6,
++                                    children: [
++                                      _SearchChip(
++                                        label: 'الجزء ${ayahResult['juz']}',
++                                      ),
++                                      _SearchChip(
++                                        label: 'الحزب ${ayahResult['hizb']}',
++                                      ),
++                                      _SearchChip(
++                                        label: 'صفحة ${getPageNumber(surahNumber, verseNumber)}',
++                                      ),
++                                    ],
++                                  ),
++                                ],
++                              ),
++                              onTap: () => _openPage(
++                                getPageNumber(surahNumber, verseNumber),
+                               ),
+-                              onTap: () {
+-                                print('Tapped Ayah');
+-                              },
+                             ),
+                           );
+                         },
+@@ -320,3 +490,33 @@ class _MushafScreenState extends State<MushafScreen> {
+     );
+   }
+ }
++
++
++/// A small pill for the juz, hizb and page of a search result.
++class _SearchChip extends StatelessWidget {
++  final String label;
++
++  const _SearchChip({required this.label});
++
++  @override
++  Widget build(BuildContext context) {
++    final colorScheme = Theme.of(context).colorScheme;
++    return Container(
++      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
++      decoration: BoxDecoration(
++        color: colorScheme.secondaryContainer.withValues(alpha: 0.35),
++        borderRadius: BorderRadius.circular(8),
++        border: Border.all(
++          color: colorScheme.secondary.withValues(alpha: 0.25),
++        ),
++      ),
++      child: Text(
++        label,
++        style: Theme.of(context).textTheme.labelSmall?.copyWith(
++          color: colorScheme.onSurface,
++          fontWeight: FontWeight.w600,
++        ),
++      ),
++    );
++  }
++}
+diff --git a/lib/screens/quran_downloader_screen.dart b/lib/screens/quran_downloader_screen.dart
+index 7c56502..4e5e650 100644
+--- a/lib/screens/quran_downloader_screen.dart
++++ b/lib/screens/quran_downloader_screen.dart
+@@ -1,14 +1,18 @@
++import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+ 
+ import 'package:flutter/material.dart';
+ import 'package:http/http.dart' as http;
+ import 'package:path_provider/path_provider.dart';
+-import 'package:permission_handler/permission_handler.dart';
+ import 'package:ffmpeg_kit_flutter_new/ffmpeg_kit.dart';
+ import 'package:ffmpeg_kit_flutter_new/return_code.dart';
+ import 'package:just_audio/just_audio.dart';
+ import 'package:just_audio_background/just_audio_background.dart';
++import 'package:quran/quran.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import '../services/ayah_download_worker.dart';
++import '../models/reciter.dart';
+ import '../widgets/glass_card.dart';
+ 
+ class QuranDownloaderScreen extends StatefulWidget {
+@@ -36,53 +40,71 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+ 
+   bool _isPageMode = true;
+   int? _selectedSurahNumber;
++  int? _pageModeSurah;
++  int? _pageInSurah;
+   final TextEditingController _startAyahController = TextEditingController();
+   final TextEditingController _endAyahController = TextEditingController();
+   final TextEditingController _pageController = TextEditingController();
+   bool _isDownloading = false;
++  bool _isPaused = false;
++  AyahDownloadWorker? _downloadWorker;
+   double _progress = 0.0;
+   String _statusText = "Ready to download";
+ 
+-  final String apiBaseUrl = "https://api.alquran.cloud/v1/page/{}/quran-uthmani";
+-  final String audioBaseUrl = "https://everyayah.com/data/Yasser_Ad-Dussary_128kbps/{surah}{ayah}.mp3";
++  String _reciterFolder = kDefaultReciterFolder;
+ 
+   final AudioPlayer _audioPlayer = AudioPlayer();
++  final List<StreamSubscription<dynamic>> _playerSubscriptions = [];
+   bool _isPlaying = false;
+   bool _isRepeat = false;
+   Duration _duration = Duration.zero;
+   Duration _position = Duration.zero;
+   String? _currentAudioPath;
++  String _currentAudioTitle = 'تلاوة القرآن';
++  String _currentAudioSubtitle = '';
+   List<Map<String, dynamic>> _downloadedPages = [];
+ 
+   @override
+   void initState() {
+     super.initState();
++    _loadReciter();
+     _loadDownloadedPages();
+-    _audioPlayer.playerStateStream.listen((state) {
+-      if (mounted) {
+-        setState(() {
+-          _isPlaying = state.playing;
+-        });
+-      }
+-    });
+-    _audioPlayer.durationStream.listen((newDuration) {
+-      if (mounted) {
+-        setState(() {
+-          _duration = newDuration ?? Duration.zero;
+-        });
+-      }
+-    });
+-    _audioPlayer.positionStream.listen((newPosition) {
+-      if (mounted) {
+-        setState(() {
+-          _position = newPosition;
+-        });
+-      }
+-    });
++    _playerSubscriptions.add(
++      _audioPlayer.playerStateStream.listen((state) {
++        if (mounted) {
++          setState(() {
++            _isPlaying = state.playing;
++          });
++        }
++      }),
++    );
++    _playerSubscriptions.add(
++      _audioPlayer.durationStream.listen((newDuration) {
++        if (mounted) {
++          setState(() {
++            _duration = newDuration ?? Duration.zero;
++          });
++        }
++      }),
++    );
++    _playerSubscriptions.add(
++      _audioPlayer.positionStream.listen((newPosition) {
++        if (mounted) {
++          setState(() {
++            _position = newPosition;
++          });
++        }
++      }),
++    );
+   }
+ 
+   @override
+   void dispose() {
++    _downloadWorker?.cancel();
++    for (final subscription in _playerSubscriptions) {
++      subscription.cancel();
++    }
++    _playerSubscriptions.clear();
+     _pageController.dispose();
+     _startAyahController.dispose();
+     _endAyahController.dispose();
+@@ -90,6 +112,120 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     super.dispose();
+   }
+ 
++  /// The mushaf pages that hold the selected surah, each labelled with the ayah
++  /// range of that surah on the page, so the page can be picked by surah
++  /// instead of by mushaf page number.
++  List<DropdownMenuEntry<int>> _pagesOfSelectedSurah() {
++    final surah = _pageModeSurah;
++    if (surah == null) return const [];
++    final entries = <DropdownMenuEntry<int>>[];
++    var position = 0;
++    for (final page in getSurahPages(surah)) {
++      position++;
++      final onPage = getPageData(
++        page,
++      ).where((entry) => entry['surah'] == surah).toList();
++      final start = onPage.first['start'] as int;
++      final end = onPage.last['end'] as int;
++      entries.add(
++        DropdownMenuEntry<int>(
++          value: page,
++          label: 'صفحة $position (آية $start إلى $end)',
++        ),
++      );
++    }
++    return entries;
++  }
++
++  Future<void> _loadReciter() async {
++    final prefs = await SharedPreferences.getInstance();
++    if (!mounted) return;
++    final reciter = reciterForFolder(prefs.getString('reciter_folder'));
++    if (reciter.folder != _reciterFolder) {
++      setState(() => _reciterFolder = reciter.folder);
++    }
++  }
++
++  Future<void> _setReciter(String folder) async {
++    if (folder == _reciterFolder) return;
++    setState(() => _reciterFolder = folder);
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.setString('reciter_folder', folder);
++  }
++
++  /// The default reciter keeps the flat `ayah_cache/` folder that earlier
++  /// versions wrote, so audio already on disk is still found and never
++  /// downloaded again. Every other reciter gets its own subfolder, so
++  /// switching reciter never plays another reciter's audio.
++  String _cacheDirFor(String basePath) {
++    return _reciterFolder == kDefaultReciterFolder
++        ? basePath
++        : '$basePath/$_reciterFolder';
++  }
++
++  /// The page and ayah-range tags for a downloaded item. Both come from the
++  /// local quran data, so the list never waits on the network to describe
++  /// what is already on disk.
++  List<String> _tagsFor(Map<String, dynamic> item) {
++    final tags = <String>[];
++
++    if (item['isRange'] != true) {
++      final pageNumber = item['pageNumber'] as int?;
++      if (pageNumber == null) return tags;
++      tags.add('صفحة $pageNumber');
++      try {
++        final segments = getPageData(pageNumber);
++        for (final segment in segments) {
++          final start = segment['start'] as int;
++          final end = segment['end'] as int;
++          final name = getSurahNameArabic(segment['surah'] as int);
++          tags.add(
++            segments.length > 1 ? '$name: آية $start-$end' : 'آية $start-$end',
++          );
++        }
++      } catch (e) {
++        debugPrint("Page tag error: $e");
++      }
++      return tags;
++    }
++
++    final surahNumber = _surahNumberOf(item);
++    final start = item['startAyah'] as int? ?? 0;
++    final end = item['endAyah'] as int? ?? 0;
++    if (surahNumber == null || start < 1 || end < start) return tags;
++
++    try {
++      final firstPage = getPageNumber(surahNumber, start);
++      final lastPage = getPageNumber(surahNumber, end);
++      tags.add(
++        firstPage == lastPage ? 'صفحة $firstPage' : 'صفحات $firstPage-$lastPage',
++      );
++      tags.add('آية $start-$end');
++    } catch (e) {
++      debugPrint("Range tag error: $e");
++    }
++    return tags;
++  }
++
++  /// The reciter a download was made with. Items saved before the picker
++  /// existed can only be the default reciter, which was the only one then.
++  String _reciterNameFor(Map<String, dynamic> item) {
++    return reciterForFolder(item['reciterFolder'] as String?).arabicName;
++  }
++
++  /// Items saved before the surah number was stored keep it in their file id,
++  /// as `range_<surah>_<start>_<end>`.
++  int? _surahNumberOf(Map<String, dynamic> item) {
++    final stored = item['surahNumber'];
++    if (stored is int) return stored;
++    final fileId = item['fileId'] as String? ?? '';
++    if (fileId.startsWith('range_')) {
++      final parts = fileId.split('_');
++      if (parts.length >= 4) return int.tryParse(parts[1]);
++    }
++    return null;
++  }
++
+   void _updateStatus(String status, [double? progress]) {
+     if (!mounted) return;
+     setState(() {
+@@ -100,19 +236,6 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     });
+   }
+ 
+-  Future<bool> _requestPermissions() async {
+-    if (Platform.isAndroid) {
+-      if (await Permission.manageExternalStorage.request().isGranted) {
+-        return true;
+-      }
+-      if (await Permission.storage.request().isGranted) {
+-        return true;
+-      }
+-      return false;
+-    }
+-    return true; // iOS handles permissions differently, but we'll assume true for this scope
+-  }
+-
+   Future<void> _startProcess() async {
+     FocusScope.of(context).unfocus();
+     
+@@ -179,9 +302,10 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   }
+ 
+   Future<void> _processPage(int pageNumber) async {
+-    _updateStatus("Fetching page mapping from API...");
+-    final pageData = await _getPageMapping(pageNumber);
++    _updateStatus("Reading page data...");
++    final pageData = _getPageMapping(pageNumber);
+     final ayahs = pageData['mapping'] as List<Map<String, int>>;
++    final surahNumber = pageData['surahNumber'] as int;
+     final surahName = pageData['surahName'] as String;
+     final startAyah = pageData['startAyah'] as int;
+     final endAyah = pageData['endAyah'] as int;
+@@ -195,37 +319,33 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     _updateStatus("Found $totalAyahs ayahs. Checking cache/downloading...", 0.1);
+ 
+     Directory cacheDir = await getApplicationSupportDirectory();
+-    String cacheDirPath = "${cacheDir.path}/ayah_cache";
++    if (!mounted) return;
++    final cacheDirPath = _cacheDirFor("${cacheDir.path}/ayah_cache");
+     await Directory(cacheDirPath).create(recursive: true);
+ 
+-    List<String> audioFiles = [];
+-    for (int i = 0; i < totalAyahs; i++) {
+-      final surah = ayahs[i]['surah'];
+-      final ayah = ayahs[i]['ayah'];
+-      
+-      String? filepath = await _downloadAudioIfNeeded(surah!, ayah!, cacheDirPath);
+-      if (filepath == null) {
+-        _showError("Failed to download all audio files.");
+-        return;
+-      }
+-      audioFiles.add(filepath);
+-
+-      double progress = 0.1 + (0.7 * ((i + 1) / totalAyahs));
+-      _updateStatus("Processed Ayah ${i + 1}/$totalAyahs", progress);
+-    }
++    final audioFiles = await _downloadAyahs(
++      surahs: [for (final ayah in ayahs) ayah['surah']!],
++      ayahs: [for (final ayah in ayahs) ayah['ayah']!],
++      cacheDirPath: cacheDirPath,
++    );
++    if (audioFiles == null || !mounted) return;
+ 
+     _updateStatus("Stitching files with FFmpeg...", 0.8);
+     
+     Directory downloadsDir = await _getDownloadsDirectory();
++    if (!mounted) return;
+     String outputFilename = "${downloadsDir.path}/page_$pageNumber.mp3";
+     String jsonFilename = "${downloadsDir.path}/page_$pageNumber.json";
+     
+     bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
+-    
++    if (!mounted) return;
++
+     if (success) {
+       final metadata = {
+         'isRange': false,
+         'pageNumber': pageNumber,
++        'surahNumber': surahNumber,
++        'reciterFolder': _reciterFolder,
+         'surahName': surahName,
+         'startAyah': startAyah,
+         'endAyah': endAyah,
+@@ -236,6 +356,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+       _updateStatus("Success! Saved to QuranDownloads.", 1.0);
+       setState(() {
+         _currentAudioPath = outputFilename;
++        _currentAudioTitle = surahName;
++        _currentAudioSubtitle = 'صفحة $pageNumber';
+         _downloadedPages.removeWhere((p) => p['fileId'] == metadata['fileId']);
+         _downloadedPages.add(metadata);
+         _downloadedPages.sort((a, b) {
+@@ -259,15 +381,9 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   }
+ 
+   Future<void> _processAyahRange(int surahNumber, int startAyah, int endAyah) async {
+-    _updateStatus("Fetching Surah mapping from API...");
+-    final surahResponse = await http.get(Uri.parse('https://api.alquran.cloud/v1/surah/$surahNumber'));
+-    if (surahResponse.statusCode != 200) {
+-      _showError("Failed to fetch surah data.");
+-      return;
+-    }
+-    final surahData = json.decode(surahResponse.body)['data'];
+-    final int totalAyahs = surahData['numberOfAyahs'];
+-    final String surahName = surahData['name'];
++    _updateStatus("Reading surah data...");
++    final int totalAyahs = getVerseCount(surahNumber);
++    final String surahName = getSurahNameArabic(surahNumber);
+ 
+     if (startAyah < 1 || endAyah > totalAyahs || startAyah > endAyah) {
+       _showError("Invalid ayah range. Surah has $totalAyahs ayahs.");
+@@ -278,35 +394,33 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     _updateStatus("Found $rangeCount ayahs. Checking cache/downloading...", 0.1);
+ 
+     Directory cacheDir = await getApplicationSupportDirectory();
+-    String cacheDirPath = "${cacheDir.path}/ayah_cache";
++    if (!mounted) return;
++    final cacheDirPath = _cacheDirFor("${cacheDir.path}/ayah_cache");
+     await Directory(cacheDirPath).create(recursive: true);
+ 
+-    List<String> audioFiles = [];
+-    for (int i = 0; i < rangeCount; i++) {
+-      int currentAyah = startAyah + i;
+-      String? filepath = await _downloadAudioIfNeeded(surahNumber, currentAyah, cacheDirPath);
+-      if (filepath == null) {
+-        _showError("Failed to download all audio files.");
+-        return;
+-      }
+-      audioFiles.add(filepath);
+-
+-      double progress = 0.1 + (0.7 * ((i + 1) / rangeCount));
+-      _updateStatus("Processed Ayah ${i + 1}/$rangeCount", progress);
+-    }
++    final audioFiles = await _downloadAyahs(
++      surahs: List<int>.filled(rangeCount, surahNumber),
++      ayahs: [for (var i = 0; i < rangeCount; i++) startAyah + i],
++      cacheDirPath: cacheDirPath,
++    );
++    if (audioFiles == null || !mounted) return;
+ 
+     _updateStatus("Stitching files with FFmpeg...", 0.8);
+     
+     Directory downloadsDir = await _getDownloadsDirectory();
++    if (!mounted) return;
+     String outputFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.mp3";
+     String jsonFilename = "${downloadsDir.path}/range_${surahNumber}_${startAyah}_${endAyah}.json";
+     
+     bool success = await _stitchAudios(audioFiles, outputFilename, cacheDirPath);
+-    
++    if (!mounted) return;
++
+     if (success) {
+       final metadata = {
+         'isRange': true,
+         'pageNumber': null,
++        'surahNumber': surahNumber,
++        'reciterFolder': _reciterFolder,
+         'surahName': surahName,
+         'startAyah': startAyah,
+         'endAyah': endAyah,
+@@ -317,6 +431,8 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+       _updateStatus("Success! Saved to QuranDownloads.", 1.0);
+       setState(() {
+         _currentAudioPath = outputFilename;
++        _currentAudioTitle = surahName;
++        _currentAudioSubtitle = 'آية $startAyah-$endAyah';
+         _downloadedPages.removeWhere((p) => p['fileId'] == metadata['fileId']);
+         _downloadedPages.add(metadata);
+         _downloadedPages.sort((a, b) {
+@@ -339,63 +455,107 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     }
+   }
+ 
+-  Future<Map<String, dynamic>> _getPageMapping(int pageNumber) async {
+-    final url = Uri.parse(apiBaseUrl.replaceFirst("{}", pageNumber.toString()));
+-    final response = await http.get(url);
+-    
+-    if (response.statusCode != 200) {
+-      throw Exception("API Error");
+-    }
+-    
+-    final data = json.decode(response.body);
+-    List<Map<String, int>> mapping = [];
+-    String surahName = "";
+-    int startAyah = -1;
+-    int endAyah = -1;
+-    
+-    final ayahs = data['data']['ayahs'];
+-    if (ayahs.isNotEmpty) {
+-      surahName = ayahs[0]['surah']['name']; // Arabic name
+-      startAyah = ayahs[0]['numberInSurah'];
+-      endAyah = ayahs.last['numberInSurah'];
+-    }
+-
+-    for (var ayah in ayahs) {
+-      mapping.add({
+-        'surah': ayah['surah']['number'],
+-        'ayah': ayah['numberInSurah']
+-      });
++  /// Page to ayah mapping taken from the bundled `quran` package, so the
++  /// metadata no longer needs a network round trip before the audio downloads.
++  Map<String, dynamic> _getPageMapping(int pageNumber) {
++    final pageData = getPageData(pageNumber);
++    final mapping = <Map<String, int>>[];
++    for (final entry in pageData) {
++      final surah = entry['surah'] as int;
++      final start = entry['start'] as int;
++      final end = entry['end'] as int;
++      for (int ayah = start; ayah <= end; ayah++) {
++        mapping.add({'surah': surah, 'ayah': ayah});
++      }
+     }
++    final first = pageData.first;
++    final last = pageData.last;
+     return {
+       'mapping': mapping,
+-      'surahName': surahName,
+-      'startAyah': startAyah,
+-      'endAyah': endAyah,
++      'surahNumber': first['surah'] as int,
++      'surahName': getSurahNameArabic(first['surah'] as int),
++      'startAyah': first['start'] as int,
++      'endAyah': last['end'] as int,
+     };
+   }
+ 
+-  Future<String?> _downloadAudioIfNeeded(int surah, int ayah, String cacheDirPath) async {
+-    String surahStr = surah.toString().padLeft(3, '0');
+-    String ayahStr = ayah.toString().padLeft(3, '0');
+-    String filename = "$surahStr$ayahStr.mp3";
+-    String filepath = "$cacheDirPath/$filename";
+-    
+-    File file = File(filepath);
+-    if (await file.exists()) {
+-      return filepath;
+-    }
+-    
+-    String urlStr = audioBaseUrl.replaceFirst("{surah}", surahStr).replaceFirst("{ayah}", ayahStr);
++  /// Runs the batch in a background isolate so navigation, scrolling and
++  /// playback stay smooth, and reports progress at most every 200ms.
++  ///
++  /// Returns the files to stitch in order, or null when the batch was
++  /// cancelled or nothing could be downloaded.
++  Future<List<String>?> _downloadAyahs({
++    required List<int> surahs,
++    required List<int> ayahs,
++    required String cacheDirPath,
++  }) async {
++    final worker = AyahDownloadWorker(
++      baseUrl: 'https://everyayah.com/data/$_reciterFolder/',
++      cacheDirPath: cacheDirPath,
++      surahs: surahs,
++      ayahs: ayahs,
++    );
++    _downloadWorker = worker;
++    _isPaused = false;
++
++    AyahDownloadResult result;
+     try {
+-      final response = await http.get(Uri.parse(urlStr));
+-      if (response.statusCode == 200) {
+-        await file.writeAsBytes(response.bodyBytes);
+-        return filepath;
+-      }
++      result = await worker.start(
++        onProgress: (progress) {
++          if (!mounted) return;
++          setState(() {
++            _progress = 0.1 + (0.7 * progress.fraction);
++            _statusText =
++                'تحميل ${progress.done} من ${progress.total}'
++                ' (جديد ${progress.downloaded}، محفوظ ${progress.skipped}'
++                '${progress.failed > 0 ? '، فشل ${progress.failed}' : ''})';
++          });
++        },
++      );
+     } catch (e) {
+-      debugPrint("Download error: $e");
++      _downloadWorker = null;
++      _showError('تعذر بدء التحميل: $e');
++      return null;
+     }
+-    return null;
++    _downloadWorker = null;
++    _isPaused = false;
++
++    if (result.cancelled) {
++      if (mounted) {
++        setState(() {
++          _progress = 0;
++          _statusText = 'تم إلغاء التحميل، والملفات المكتملة محفوظة.';
++        });
++      }
++      return null;
++    }
++
++    if (result.available == 0) {
++      _showError(
++        'فشل تحميل كل الآيات.'
++        '${result.firstError != null ? ' (${result.firstError})' : ''}',
++      );
++      return null;
++    }
++
++    if (result.failed > 0) {
++      _showError(
++        'تعذر تحميل ${result.failed} من ${result.total} آية، وسيتم دمج الباقي.'
++        '${result.firstError != null ? ' (${result.firstError})' : ''}',
++      );
++    }
++
++    final files = <String>[];
++    for (var i = 0; i < surahs.length; i++) {
++      final name =
++          '${surahs[i].toString().padLeft(3, '0')}'
++          '${ayahs[i].toString().padLeft(3, '0')}.mp3';
++      final path = '$cacheDirPath/$name';
++      if (await File(path).exists()) {
++        files.add(path);
++      }
++    }
++    return files;
+   }
+ 
+   Future<bool> _stitchAudios(List<String> audioFiles, String outputFilename, String cacheDirPath) async {
+@@ -489,17 +649,33 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+   }
+ 
+   Future<void> _playAudio() async {
+-    if (_currentAudioPath != null) {
++    final path = _currentAudioPath;
++    if (path == null) return;
++
++    if (!await File(path).exists()) {
++      _showError("الملف الصوتي غير موجود، يرجى تحميله مرة أخرى.");
++      return;
++    }
++
++    try {
+       final source = AudioSource.uri(
+-        Uri.file(_currentAudioPath!),
++        Uri.file(path),
+         tag: MediaItem(
+-          id: _currentAudioPath!,
++          id: path,
+           album: "القرآن الكريم",
+-          title: "تلاوة القرآن", 
++          // The notification and the lock screen show these, so they carry the
++          // surah and the reciter rather than a generic title.
++          title: _currentAudioTitle,
++          artist: _currentAudioSubtitle.isEmpty
++              ? reciterForFolder(_reciterFolder).arabicName
++              : '${reciterForFolder(_reciterFolder).arabicName} · $_currentAudioSubtitle',
+         ),
+       );
+       await _audioPlayer.setAudioSource(source);
+       await _audioPlayer.play();
++    } catch (e) {
++      debugPrint("Playback error: $e");
++      _showError("تعذر تشغيل الملف الصوتي.");
+     }
+   }
+ 
+@@ -572,7 +748,32 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+             children: [
+               Icon(Icons.menu_book, size: 80, color: colorScheme.primary),
+               const SizedBox(height: 32),
+-              
++
++              GlassCard(
++                padding: const EdgeInsets.all(16),
++                child: DropdownMenu<String>(
++                  key: ValueKey('reciter_$_reciterFolder'),
++                  expandedInsets: EdgeInsets.zero,
++                  menuHeight: 320,
++                  enableFilter: true,
++                  requestFocusOnTap: true,
++                  label: const Text('القارئ'),
++                  leadingIcon: const Icon(Icons.record_voice_over_outlined),
++                  initialSelection: _reciterFolder,
++                  onSelected: (folder) {
++                    if (folder != null) _setReciter(folder);
++                  },
++                  dropdownMenuEntries: [
++                    for (final reciter in kReciters)
++                      DropdownMenuEntry<String>(
++                        value: reciter.folder,
++                        label: reciter.arabicName,
++                      ),
++                  ],
++                ),
++              ),
++              const SizedBox(height: 16),
++
+               GlassCard(
+                 padding: const EdgeInsets.all(4),
+                 child: Row(
+@@ -627,11 +828,55 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                 child: Column(
+                   children: [
+                     if (_isPageMode) ...[
++                      DropdownMenu<int>(
++                        expandedInsets: EdgeInsets.zero,
++                        menuHeight: 300,
++                        enableFilter: true,
++                        requestFocusOnTap: true,
++                        label: const Text('اختر السورة'),
++                        leadingIcon: const Icon(Icons.search),
++                        onSelected: (int? surah) {
++                          setState(() {
++                            _pageModeSurah = surah;
++                            _pageInSurah = null;
++                          });
++                        },
++                        dropdownMenuEntries: List.generate(
++                          surahNames.length,
++                          (index) => DropdownMenuEntry<int>(
++                            value: index + 1,
++                            label: "${index + 1}. ${surahNames[index]}",
++                          ),
++                        ),
++                      ),
++                      if (_pageModeSurah != null) ...[
++                        const SizedBox(height: 16),
++                        DropdownMenu<int>(
++                          key: ValueKey('pages_of_$_pageModeSurah'),
++                          expandedInsets: EdgeInsets.zero,
++                          menuHeight: 300,
++                          label: Text(
++                            'صفحة من ${surahNames[_pageModeSurah! - 1]}',
++                          ),
++                          onSelected: (int? page) {
++                            if (page == null) return;
++                            setState(() {
++                              _pageInSurah = page;
++                              _pageController.text = '$page';
++                            });
++                          },
++                          dropdownMenuEntries: _pagesOfSelectedSurah(),
++                        ),
++                      ],
++                      const SizedBox(height: 16),
+                       TextField(
+                         controller: _pageController,
+                         keyboardType: TextInputType.number,
+                         decoration: InputDecoration(
+                           labelText: "رقم الصفحة (1-604)",
++                          helperText: _pageInSurah == null
++                              ? "اختر السورة والصفحة، أو اكتب رقم الصفحة مباشرة"
++                              : null,
+                           border: OutlineInputBorder(
+                             borderRadius: BorderRadius.circular(12),
+                           ),
+@@ -696,7 +941,41 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                     const SizedBox(height: 16),
+                     if (_isDownloading) ...[
+                       LinearProgressIndicator(value: _progress),
+-                      const SizedBox(height: 12),
++                      const SizedBox(height: 8),
++                      Row(
++                        mainAxisAlignment: MainAxisAlignment.center,
++                        children: [
++                          TextButton.icon(
++                            onPressed: () {
++                              final worker = _downloadWorker;
++                              if (worker == null) return;
++                              if (_isPaused) {
++                                worker.resume();
++                              } else {
++                                worker.pause();
++                              }
++                              setState(() {
++                                _isPaused = !_isPaused;
++                                _statusText = _isPaused
++                                    ? 'التحميل متوقف مؤقتًا، والملفات المكتملة محفوظة.'
++                                    : 'استئناف التحميل...';
++                              });
++                            },
++                            icon: Icon(
++                              _isPaused ? Icons.play_arrow : Icons.pause,
++                              size: 18,
++                            ),
++                            label: Text(_isPaused ? 'استئناف' : 'إيقاف مؤقت'),
++                          ),
++                          const SizedBox(width: 8),
++                          TextButton.icon(
++                            onPressed: () => _downloadWorker?.cancel(),
++                            icon: const Icon(Icons.close, size: 18),
++                            label: const Text('إلغاء'),
++                          ),
++                        ],
++                      ),
++                      const SizedBox(height: 4),
+                     ],
+                     Text(
+                       _statusText,
+@@ -759,8 +1038,19 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                         mainAxisAlignment: MainAxisAlignment.center,
+                         children: [
+                           IconButton(
+-                            icon: const Icon(Icons.repeat),
+-                            color: _isRepeat ? colorScheme.primary : colorScheme.onSurfaceVariant,
++                            icon: const Icon(Icons.repeat, size: 26),
++                            tooltip: _isRepeat
++                                ? 'إيقاف التكرار'
++                                : 'تكرار المقطع',
++                            color: _isRepeat
++                                ? colorScheme.onSecondaryContainer
++                                : colorScheme.onSurfaceVariant,
++                            style: IconButton.styleFrom(
++                              backgroundColor: _isRepeat
++                                  ? colorScheme.secondaryContainer
++                                  : colorScheme.surfaceContainerHighest,
++                              minimumSize: const Size(48, 48),
++                            ),
+                             onPressed: _toggleRepeat,
+                           ),
+                           const SizedBox(width: 16),
+@@ -790,16 +1080,10 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                   physics: const NeverScrollableScrollPhysics(),
+                   itemCount: _downloadedPages.length,
+                   itemBuilder: (context, index) {
+-                    final page = _downloadedPages[index];
+-                    final isRange = page['isRange'] ?? false;
+-                    final surahName = page['surahName'];
+-                    final startAyah = page['startAyah'];
+-                    final endAyah = page['endAyah'];
+-                    final fileId = page['fileId'];
+-                    
+-                    String title = isRange 
+-                        ? "$surahName (آية $startAyah إلى $endAyah)" 
+-                        : "$surahName ($startAyah-$endAyah) - صفحة ${page['pageNumber']}";
++                    final item = _downloadedPages[index];
++                    final surahName =
++                        item['surahName'] as String? ?? 'غير معروف';
++                    final fileId = item['fileId'];
+ 
+                     return Padding(
+                       padding: const EdgeInsets.only(bottom: 12.0),
+@@ -807,16 +1091,38 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+                         padding: const EdgeInsets.all(12),
+                         child: ListTile(
+                           title: Text(
+-                            title,
+-                            style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
++                            surahName,
++                            style: textTheme.titleMedium?.copyWith(
++                              fontWeight: FontWeight.bold,
++                            ),
++                          ),
++                          subtitle: Padding(
++                            padding: const EdgeInsets.only(top: 8),
++                            child: Wrap(
++                              spacing: 6,
++                              runSpacing: 6,
++                              children: [
++                                _TagChip(label: _reciterNameFor(item)),
++                                for (final tag in _tagsFor(item))
++                                  _TagChip(label: tag),
++                              ],
++                            ),
++                          ),
++                          trailing: Icon(
++                            Icons.play_circle_fill,
++                            color: colorScheme.primary,
++                            size: 32,
+                           ),
+-                          trailing: Icon(Icons.play_circle_fill, color: colorScheme.primary, size: 32),
+                           onTap: () async {
+                             Directory dir = await _getDownloadsDirectory();
+                             String path = "${dir.path}/$fileId.mp3";
+                             setState(() {
+                               _currentAudioPath = path;
+-                              _statusText = "جاهز لتشغيل $title";
++                              _currentAudioTitle = surahName;
++                              final tags = _tagsFor(item);
++                              _currentAudioSubtitle =
++                                  tags.length > 1 ? tags[1] : '';
++                              _statusText = "جاهز لتشغيل $surahName";
+                             });
+                             _playAudio();
+                           },
+@@ -834,3 +1140,33 @@ class _QuranDownloaderScreenState extends State<QuranDownloaderScreen> {
+     );
+   }
+ }
++
++
++/// A small pill showing which page and ayah range a download covers.
++class _TagChip extends StatelessWidget {
++  final String label;
++
++  const _TagChip({required this.label});
++
++  @override
++  Widget build(BuildContext context) {
++    final colorScheme = Theme.of(context).colorScheme;
++    return Container(
++      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
++      decoration: BoxDecoration(
++        color: colorScheme.secondaryContainer.withValues(alpha: 0.35),
++        borderRadius: BorderRadius.circular(8),
++        border: Border.all(
++          color: colorScheme.secondary.withValues(alpha: 0.25),
++        ),
++      ),
++      child: Text(
++        label,
++        style: Theme.of(context).textTheme.labelSmall?.copyWith(
++          color: colorScheme.onSurface,
++          fontWeight: FontWeight.w600,
++        ),
++      ),
++    );
++  }
++}
+diff --git a/lib/screens/quran_page.dart b/lib/screens/quran_page.dart
+index 0975546..e55b82a 100644
+--- a/lib/screens/quran_page.dart
++++ b/lib/screens/quran_page.dart
+@@ -1,9 +1,12 @@
+ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
++import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:qcf_quran_plus/qcf_quran_plus.dart';
++import 'package:quran/quran.dart' as quran;
+ import 'package:curasat_eljana/widgets/basmallah.dart';
+ import 'package:curasat_eljana/widgets/header_widget.dart';
+ import 'package:wakelock_plus/wakelock_plus.dart';
++import '../theme/mushaf_page_palette.dart';
+ 
+ class QuranViewPage extends StatefulWidget {
+   final int pageNumber;
+@@ -26,6 +29,8 @@ class QuranViewPage extends StatefulWidget {
+ class _QuranViewPageState extends State<QuranViewPage> {
+   late PageController _pageController;
+   int index = 0;
++  bool _dockVisible = false;
++  Offset? _pointerDown;
+ 
+   @override
+   void initState() {
+@@ -36,6 +41,13 @@ class _QuranViewPageState extends State<QuranViewPage> {
+     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+     WakelockPlus.enable();
++    _rememberPage(index);
++  }
++
++  /// Keeps the page he stopped on, so the mushaf opens straight back into it.
++  Future<void> _rememberPage(int pageNumber) async {
++    final prefs = await SharedPreferences.getInstance();
++    await prefs.setInt('mushaf_last_page', pageNumber);
+   }
+ 
+   @override
+@@ -46,39 +58,162 @@ class _QuranViewPageState extends State<QuranViewPage> {
+     super.dispose();
+   }
+ 
++  void _onPointerDown(PointerDownEvent event) {
++    _pointerDown = event.position;
++  }
++
++  void _onPointerUp(PointerUpEvent event) {
++    final start = _pointerDown;
++    _pointerDown = null;
++    if (start == null) return;
++    // A swipe is a page turn, not a tap on the page.
++    if ((event.position - start).distance > 12) return;
++    setState(() => _dockVisible = !_dockVisible);
++  }
++
++  void _goToPage(int pageNumber) {
++    if (pageNumber < 1 || pageNumber > 604) return;
++    _pageController.animateToPage(
++      pageNumber - 1,
++      duration: const Duration(milliseconds: 250),
++      curve: Curves.easeInOut,
++    );
++  }
++
++  /// The juz the current page starts in, from the local page data.
++  int? get _currentJuz {
++    try {
++      final first = quran.getPageData(index).first;
++      return quran.getJuzNumber(first['surah'] as int, first['start'] as int);
++    } catch (_) {
++      return null;
++    }
++  }
++
+   @override
+   Widget build(BuildContext context) {
++    // One decision for the whole page: surface and ink always flip together.
++    final palette = MushafPagePalette.of(context);
++
+     return Scaffold(
+-      backgroundColor: const Color(0xffFFFCE7),
+-      body: Padding(
+-        padding: const EdgeInsets.only(top: 70.0, bottom: 0.0),
+-        child: QuranPageView(
++      backgroundColor: palette.surface,
++      body: Stack(
++        children: [
++          Positioned.fill(
++            child: Listener(
++              onPointerDown: _onPointerDown,
++              onPointerUp: _onPointerUp,
++              child: Padding(
++                padding: const EdgeInsets.only(top: 70.0, bottom: 0.0),
++                child: QuranPageView(
+           
+           pageController: _pageController,
+           onTap: (surahNumber, verseNumber, wordIndex, word) {
+             // Handle tap here
+-            print('Tapped on Ayah: Surah $surahNumber, Ayah $verseNumber, Word Index $wordIndex, Text: $word');
++            debugPrint('Tapped on Ayah: Surah $surahNumber, Ayah $verseNumber, Word Index $wordIndex, Text: $word');
+           },
+           
+-          isDarkMode: Theme.of(context).brightness == Brightness.dark,
++          isDarkMode: palette.isDark,
+           isTajweed: false,
+           highlights: const [], // Implement highlights logic here if needed
+-          pageBackgroundColor: const Color(0xffFFFCE7),
++          pageBackgroundColor: palette.surface,
+           surahHeaderBuilder: (context, surahNumber) {
+             return HeaderWidget(surahNumber: surahNumber);
+           },
+           basmallahBuilder: (context, surahNumber) {
+-            return Basmallah(index: 0);
++            return Basmallah(index: 0, inkColor: palette.ink);
+           },
+           onPageChanged: (pageNumber) {
+             setState(() {
+               index = pageNumber;
+             });
++            _rememberPage(pageNumber);
+           },
+           onLongPress: (surahNumber, verseNumber, details) {
+-            print("Long pressed Surah: $surahNumber, Verse: $verseNumber");
++            debugPrint("Long pressed Surah: $surahNumber, Verse: $verseNumber");
+           },
+-        ),
++                ),
++              ),
++            ),
++          ),
++          Positioned(
++            left: 16,
++            right: 16,
++            bottom: 16,
++            child: IgnorePointer(
++              ignoring: !_dockVisible,
++              child: AnimatedSlide(
++                offset: _dockVisible ? Offset.zero : const Offset(0, 1.4),
++                duration: const Duration(milliseconds: 220),
++                curve: Curves.easeOut,
++                child: AnimatedOpacity(
++                  opacity: _dockVisible ? 1 : 0,
++                  duration: const Duration(milliseconds: 220),
++                  child: _buildDock(context, palette),
++                ),
++              ),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Widget _buildDock(BuildContext context, MushafPagePalette palette) {
++    final juz = _currentJuz;
++    final ink = palette.ink;
++    return Container(
++      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
++      decoration: BoxDecoration(
++        color: palette.surface.withValues(alpha: 0.96),
++        borderRadius: BorderRadius.circular(24),
++        border: Border.all(color: ink.withValues(alpha: 0.18)),
++        boxShadow: [
++          BoxShadow(
++            color: Colors.black.withValues(alpha: palette.isDark ? 0.4 : 0.12),
++            blurRadius: 18,
++            offset: const Offset(0, 6),
++          ),
++        ],
++      ),
++      child: Row(
++        mainAxisAlignment: MainAxisAlignment.spaceBetween,
++        children: [
++          IconButton(
++            tooltip: 'الصفحة السابقة',
++            onPressed: () => _goToPage(index - 1),
++            icon: Icon(Icons.chevron_right, color: ink),
++          ),
++          Column(
++            mainAxisSize: MainAxisSize.min,
++            children: [
++              Text(
++                'صفحة $index',
++                style: Theme.of(context).textTheme.titleMedium?.copyWith(
++                  fontWeight: FontWeight.bold,
++                  color: ink,
++                ),
++              ),
++              if (juz != null)
++                Text(
++                  'الجزء $juz',
++                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
++                    color: ink.withValues(alpha: 0.7),
++                  ),
++                ),
++            ],
++          ),
++          IconButton(
++            tooltip: 'الصفحة التالية',
++            onPressed: () => _goToPage(index + 1),
++            icon: Icon(Icons.chevron_left, color: ink),
++          ),
++          IconButton(
++            tooltip: 'إغلاق',
++            onPressed: () => setState(() => _dockVisible = false),
++            icon: Icon(Icons.keyboard_arrow_down, color: ink),
++          ),
++        ],
+       ),
+     );
+   }
+diff --git a/lib/services/ayah_download_worker.dart b/lib/services/ayah_download_worker.dart
+new file mode 100644
+index 0000000..fd9c557
+--- /dev/null
++++ b/lib/services/ayah_download_worker.dart
+@@ -0,0 +1,297 @@
++import 'dart:async';
++import 'dart:io';
++import 'dart:isolate';
++
++import 'package:http/http.dart' as http;
++
++/// Downloads a batch of ayah files in a background isolate, with real pause and
++/// cancel.
++///
++/// The isolate never touches the UI isolate: progress and control travel over
++/// ports. Files are written to `<cacheDir>/<surah><ayah>.mp3`, the layout the
++/// app has always used, so nothing on disk is orphaned and an existing file is
++/// never downloaded again.
++class AyahDownloadWorker {
++  final String baseUrl;
++  final String cacheDirPath;
++  final List<int> surahs;
++  final List<int> ayahs;
++
++  Isolate? _isolate;
++  ReceivePort? _events;
++  SendPort? _control;
++  Completer<AyahDownloadResult>? _completer;
++
++  AyahDownloadWorker({
++    required this.baseUrl,
++    required this.cacheDirPath,
++    required this.surahs,
++    required this.ayahs,
++  });
++
++  int get total => surahs.length;
++
++  /// Starts the download. [onProgress] is called at most every 200ms and on the
++  /// last item, so the screen can update without rebuilding on every ayah.
++  Future<AyahDownloadResult> start({
++    required void Function(AyahDownloadProgress progress) onProgress,
++  }) async {
++    if (_completer != null) {
++      throw StateError('already started');
++    }
++    final completer = Completer<AyahDownloadResult>();
++    _completer = completer;
++    _events = ReceivePort();
++
++    _isolate = await Isolate.spawn(
++      _workerMain,
++      [_events!.sendPort, _config()],
++      onError: _events!.sendPort,
++      onExit: _events!.sendPort,
++      errorsAreFatal: false,
++    );
++
++    var lastReport = DateTime.fromMillisecondsSinceEpoch(0);
++    _events!.listen((message) {
++      if (message is SendPort) {
++        _control = message;
++        return;
++      }
++      if (message is! Map) return;
++      final type = message['type'] as String?;
++      if (type == 'progress') {
++        final progress = AyahDownloadProgress.fromMap(message);
++        final now = DateTime.now();
++        final isLast = progress.done >= progress.total;
++        if (isLast || now.difference(lastReport).inMilliseconds >= 200) {
++          lastReport = now;
++          onProgress(progress);
++        }
++        return;
++      }
++      if (type == 'done' || type == 'cancelled') {
++        if (!completer.isCompleted) {
++          completer.complete(
++            AyahDownloadResult.fromMap(message, cancelled: type == 'cancelled'),
++          );
++        }
++        _close();
++        return;
++      }
++      if (type == 'fatal') {
++        if (!completer.isCompleted) {
++          completer.completeError(
++            StateError(message['error']?.toString() ?? 'download failed'),
++          );
++        }
++        _close();
++      }
++    });
++
++    return completer.future;
++  }
++
++  /// Stops fetching new items. Files already written stay on disk and are
++  /// usable, and [resume] continues from the same point.
++  void pause() => _control?.send('pause');
++
++  void resume() => _control?.send('resume');
++
++  /// Stops the batch for good. Completed files stay; a partial file is removed.
++  void cancel() {
++    if (_control != null) {
++      _control!.send('cancel');
++    } else {
++      _isolate?.kill(priority: Isolate.immediate);
++      _close();
++      if (_completer != null && !_completer!.isCompleted) {
++        _completer!.complete(
++          const AyahDownloadResult(
++            done: 0,
++            total: 0,
++            downloaded: 0,
++            skipped: 0,
++            failed: 0,
++            cancelled: true,
++          ),
++        );
++      }
++    }
++  }
++
++  void _close() {
++    _events?.close();
++    _events = null;
++    _isolate = null;
++    _control = null;
++  }
++
++  Map<String, dynamic> _config() => {
++    'baseUrl': baseUrl,
++    'dir': cacheDirPath,
++    'surahs': surahs,
++    'ayahs': ayahs,
++  };
++}
++
++/// One progress tick from the worker.
++class AyahDownloadProgress {
++  final int done;
++  final int total;
++  final int downloaded;
++  final int skipped;
++  final int failed;
++
++  const AyahDownloadProgress({
++    required this.done,
++    required this.total,
++    required this.downloaded,
++    required this.skipped,
++    required this.failed,
++  });
++
++  double get fraction => total == 0 ? 0 : done / total;
++
++  factory AyahDownloadProgress.fromMap(Map<dynamic, dynamic> map) =>
++      AyahDownloadProgress(
++        done: map['done'] as int? ?? 0,
++        total: map['total'] as int? ?? 0,
++        downloaded: map['downloaded'] as int? ?? 0,
++        skipped: map['skipped'] as int? ?? 0,
++        failed: map['failed'] as int? ?? 0,
++      );
++}
++
++/// What a finished batch reports. [failed] items are listed in [firstError].
++class AyahDownloadResult {
++  final int done;
++  final int total;
++  final int downloaded;
++  final int skipped;
++  final int failed;
++  final bool cancelled;
++  final String? firstError;
++
++  const AyahDownloadResult({
++    required this.done,
++    required this.total,
++    required this.downloaded,
++    required this.skipped,
++    required this.failed,
++    this.cancelled = false,
++    this.firstError,
++  });
++
++  int get available => downloaded + skipped;
++
++  factory AyahDownloadResult.fromMap(
++    Map<dynamic, dynamic> map, {
++    required bool cancelled,
++  }) => AyahDownloadResult(
++    done: map['done'] as int? ?? 0,
++    total: map['total'] as int? ?? 0,
++    downloaded: map['downloaded'] as int? ?? 0,
++    skipped: map['skipped'] as int? ?? 0,
++    failed: map['failed'] as int? ?? 0,
++    cancelled: cancelled,
++    firstError: map['firstError'] as String?,
++  );
++}
++
++// ===================== isolate side =====================
++
++Future<void> _workerMain(List<dynamic> args) async {
++  final SendPort events = args[0] as SendPort;
++  final Map<String, dynamic> config = args[1] as Map<String, dynamic>;
++
++  final control = ReceivePort();
++  events.send(control.sendPort);
++
++  var paused = false;
++  var cancelled = false;
++  control.listen((message) {
++    switch (message) {
++      case 'pause':
++        paused = true;
++      case 'resume':
++        paused = false;
++      case 'cancel':
++        cancelled = true;
++    }
++  });
++
++  final baseUrl = config['baseUrl'] as String;
++  final dirPath = config['dir'] as String;
++  final surahs = (config['surahs'] as List).cast<int>();
++  final ayahs = (config['ayahs'] as List).cast<int>();
++  final total = surahs.length;
++
++  var done = 0;
++  var downloaded = 0;
++  var skipped = 0;
++  var failed = 0;
++  String? firstError;
++  final client = http.Client();
++
++  void report(String type) {
++    events.send({
++      'type': type,
++      'done': done,
++      'total': total,
++      'downloaded': downloaded,
++      'skipped': skipped,
++      'failed': failed,
++      if (firstError != null) 'firstError': firstError,
++    });
++  }
++
++  try {
++    await Directory(dirPath).create(recursive: true);
++
++    for (var i = 0; i < total; i++) {
++      while (paused && !cancelled) {
++        await Future<void>.delayed(const Duration(milliseconds: 120));
++      }
++      if (cancelled) {
++        report('cancelled');
++        return;
++      }
++
++      final name =
++          '${surahs[i].toString().padLeft(3, '0')}'
++          '${ayahs[i].toString().padLeft(3, '0')}.mp3';
++      final file = File('$dirPath/$name');
++      final partial = File('$dirPath/$name.part');
++
++      try {
++        if (await file.exists() && await file.length() > 1024) {
++          skipped++;
++        } else {
++          final response = await client.get(Uri.parse('$baseUrl$name'));
++          if (response.statusCode != 200) {
++            throw 'HTTP ${response.statusCode}';
++          }
++          await partial.writeAsBytes(response.bodyBytes, flush: true);
++          await partial.rename(file.path);
++          downloaded++;
++        }
++      } catch (e) {
++        failed++;
++        firstError ??= '$name: $e';
++        if (await partial.exists()) {
++          await partial.delete();
++        }
++      }
++
++      done++;
++      report('progress');
++    }
++
++    report('done');
++  } catch (e) {
++    events.send({'type': 'fatal', 'error': e.toString()});
++  } finally {
++    client.close();
++    control.close();
++  }
++}
+diff --git a/lib/services/quran_search.dart b/lib/services/quran_search.dart
+new file mode 100644
+index 0000000..cccd82f
+--- /dev/null
++++ b/lib/services/quran_search.dart
+@@ -0,0 +1,56 @@
++import 'package:qcf_quran_plus/qcf_quran_plus.dart' show quarters;
++import 'package:quran/quran.dart' show getJuzNumber, searchWords;
++
++/// Number of results the search list shows at once.
++const int kSearchResultLimit = 60;
++
++/// Full text search over the ayah text with the juz and hizb filters applied.
++///
++/// Runs in a background isolate (see `compute` at the call site): it walks all
++/// 6,236 ayahs, which is far too much work for the frame thread.
++Map<String, dynamic> searchAyahs(Map<String, dynamic> args) {
++  final query = (args['query'] as String).trim();
++  final juzFilter = args['juz'] as int?;
++  final hizbFilter = args['hizb'] as int?;
++  final limit = (args['limit'] as int?) ?? kSearchResultLimit;
++
++  final raw = searchWords(query);
++  final total = raw['occurences'] as int? ?? 0;
++  final results = <Map<String, int>>[];
++
++  for (final item in (raw['result'] as List)) {
++    final surah = item['surah'] as int;
++    final verse = item['verse'] as int;
++    final juz = getJuzNumber(surah, verse);
++    final hizb = hizbOfAyah(surah, verse);
++    if (juzFilter != null && juz != juzFilter) continue;
++    if (hizbFilter != null && hizb != hizbFilter) continue;
++    results.add({'surah': surah, 'verse': verse, 'juz': juz, 'hizb': hizb});
++    if (results.length >= limit) break;
++  }
++
++  return {
++    'total': total,
++    'shown': results.length,
++    'result': results,
++  };
++}
++
++/// The hizb (1 to 60) an ayah falls in, from the rub' al-hizb boundaries in
++/// the qcf_quran_plus package.
++int hizbOfAyah(int surahNumber, int verseNumber) {
++  var quarter = 1;
++  for (var i = 0; i < quarters.length; i++) {
++    final entry = quarters[i] as Map;
++    final surah = entry['surah'] as int;
++    final ayah = entry['ayah'] as int;
++    final startsBefore = surah < surahNumber ||
++        (surah == surahNumber && ayah <= verseNumber);
++    if (startsBefore) {
++      quarter = i + 1;
++    } else {
++      break;
++    }
++  }
++  return ((quarter - 1) ~/ 4) + 1;
++}
+diff --git a/lib/theme/mushaf_page_palette.dart b/lib/theme/mushaf_page_palette.dart
+new file mode 100644
+index 0000000..7e9ea1b
+--- /dev/null
++++ b/lib/theme/mushaf_page_palette.dart
+@@ -0,0 +1,49 @@
++import 'package:flutter/material.dart';
++
++import 'app_theme.dart';
++
++/// The mushaf page's surface and ink, decided in one place.
++///
++/// The page is painted by the qcf package, which derives the glyph colour from
++/// the page surface it is given (see `QuranPageView.pageIsDarkFor`). The app
++/// must therefore hand it a surface, and paint everything else on that page
++/// (basmala, dock, footer) with the matching ink. Keeping the pair together in
++/// one class is what stops a cream page from ever being drawn with dark-theme
++/// ink, or a dark page with dark ink.
++@immutable
++class MushafPagePalette {
++  /// The page background.
++  final Color surface;
++
++  /// The colour of anything drawn on [surface].
++  final Color ink;
++
++  /// Whether [surface] is dark, i.e. whether the page uses light ink.
++  final bool isDark;
++
++  const MushafPagePalette({
++    required this.surface,
++    required this.ink,
++    required this.isDark,
++  });
++
++  /// Cream page with dark ink, as the mushaf has always looked.
++  static const MushafPagePalette light = MushafPagePalette(
++    surface: Color(0xFFFFFCE7),
++    ink: Color(0xFF1B1C1A),
++    isDark: false,
++  );
++
++  /// Dark page with light ink, so dark mode flips background and text together.
++  static const MushafPagePalette dark = MushafPagePalette(
++    surface: AppDarkColors.background,
++    ink: AppDarkColors.onSurface,
++    isDark: true,
++  );
++
++  /// The single decision: light theme gets the cream page, dark theme the dark
++  /// page. Nothing else in the mushaf may pick a page colour or an ink itself.
++  factory MushafPagePalette.of(BuildContext context) {
++    return Theme.of(context).brightness == Brightness.dark ? dark : light;
++  }
++}
+diff --git a/lib/widgets/basmallah.dart b/lib/widgets/basmallah.dart
+index 3551c4f..0d1035e 100644
+--- a/lib/widgets/basmallah.dart
++++ b/lib/widgets/basmallah.dart
+@@ -3,7 +3,16 @@ import 'package:flutter/material.dart';
+ 
+ class Basmallah extends StatefulWidget {
+   int index;
+-   Basmallah({super.key, required this.index });
++
++  /// The artwork is a solid black mask, so it must be tinted with the ink of
++  /// the page it is drawn on, otherwise it disappears on a dark page.
++  final Color inkColor;
++
++  Basmallah({
++    super.key,
++    required this.index,
++    this.inkColor = const Color(0xFF1B1C1A),
++  });
+ 
+   @override
+   State<Basmallah> createState() => _BasmallahState();
+@@ -26,7 +35,7 @@ class _BasmallahState extends State<Basmallah> {
+ 
+       Image.asset(
+           "assets/images/Basmala.png",
+-          color:Colors.black,
++          color: widget.inkColor,
+           width: MediaQuery.of(context).size.width*.4,
+         ),
+       ),
+diff --git a/lib/widgets/glass_card.dart b/lib/widgets/glass_card.dart
+index fa3eab8..a2ef961 100644
+--- a/lib/widgets/glass_card.dart
++++ b/lib/widgets/glass_card.dart
+@@ -7,6 +7,9 @@ class GlassCard extends StatelessWidget {
+   final EdgeInsetsGeometry? padding;
+   final EdgeInsetsGeometry? margin;
+   final double borderRadius;
++  /// Backdrop blur radius. 10 instead of the earlier 20: the cards look the
++  /// same over this app's flat background, and a smaller sigma is markedly
++  /// cheaper to render on a low-end GPU.
+   final double blurAmount;
+   final Color? customColor;
+   final Border? customBorder;
+@@ -17,20 +20,49 @@ class GlassCard extends StatelessWidget {
+     this.padding,
+     this.margin,
+     this.borderRadius = 24,
+-    this.blurAmount = 20,
++    this.blurAmount = 10,
+     this.customColor,
+     this.customBorder,
+   });
+ 
++  /// One blur filter per radius, reused by every card on screen instead of
++  /// allocating a new one on each build.
++  static final Map<double, ImageFilter> _blurFilters = {};
++
++  static ImageFilter _blurFilterFor(double sigma) {
++    return _blurFilters.putIfAbsent(
++      sigma,
++      () => ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
++    );
++  }
++
+   @override
+   Widget build(BuildContext context) {
++    final fill =
++        customColor ??
++        (Theme.of(context).brightness == Brightness.dark
++            ? Colors.black.withValues(alpha: 0.4)
++            : AppColors.glassWhite);
++
++    Widget content = Padding(
++      padding: padding ?? const EdgeInsets.all(24),
++      child: child,
++    );
++
++    // A fully opaque fill hides the blurred backdrop completely, so the most
++    // expensive part of the card can be skipped without changing the look.
++    if (fill.a < 1.0) {
++      content = BackdropFilter(
++        filter: _blurFilterFor(blurAmount),
++        child: content,
++      );
++    }
++
+     return Container(
+       margin: margin ?? const EdgeInsets.symmetric(horizontal: 24),
+       decoration: BoxDecoration(
+         borderRadius: BorderRadius.circular(borderRadius),
+-        color: customColor ?? (Theme.of(context).brightness == Brightness.dark
+-            ? Colors.black.withValues(alpha: 0.4)
+-            : AppColors.glassWhite),
++        color: fill,
+         border: customBorder ?? Border.all(
+           color: Theme.of(context).brightness == Brightness.dark
+               ? Colors.white.withValues(alpha: 0.1)
+@@ -49,13 +81,7 @@ class GlassCard extends StatelessWidget {
+       ),
+       child: ClipRRect(
+         borderRadius: BorderRadius.circular(borderRadius),
+-        child: BackdropFilter(
+-          filter: ImageFilter.blur(sigmaX: blurAmount, sigmaY: blurAmount),
+-          child: Padding(
+-            padding: padding ?? const EdgeInsets.all(24),
+-            child: child,
+-          ),
+-        ),
++        child: content,
+       ),
+     );
+   }
+diff --git a/lib/widgets/header_widget.dart b/lib/widgets/header_widget.dart
+index cdf0c4f..e1081b4 100644
+--- a/lib/widgets/header_widget.dart
++++ b/lib/widgets/header_widget.dart
+@@ -2,6 +2,11 @@ import 'package:flutter/material.dart';
+ 
+ import 'package:quran/quran.dart';
+ 
++/// Ink for the surah header. The header is drawn on its own decorative banner
++/// (assets/images/888-02.png), which is light artwork in both themes, so this
++/// ink stays dark in both themes and must not follow the page or the theme.
++const Color kMushafPageInk = Color(0xFF1B1C1A);
++
+ class HeaderWidget extends StatelessWidget {
+   final int surahNumber;
+ 
+@@ -31,6 +36,7 @@ class HeaderWidget extends StatelessWidget {
+                   style: const TextStyle(
+                     fontSize: 5,
+                     fontFamily: "UthmanicHafs13",
++                    color: kMushafPageInk,
+                   ),
+                 ),
+                 Center(
+@@ -42,7 +48,7 @@ class HeaderWidget extends StatelessWidget {
+                       style: const TextStyle(
+                         fontFamily: "arsura",
+                         fontSize: 22,
+-                        color: Colors.black,
++                        color: kMushafPageInk,
+                       ),
+                     ),
+                   ),
+@@ -53,6 +59,7 @@ class HeaderWidget extends StatelessWidget {
+                   style: const TextStyle(
+                     fontSize: 5,
+                     fontFamily: "UthmanicHafs13",
++                    color: kMushafPageInk,
+                   ),
+                 ),
+               ],
+diff --git a/packages/qcf_quran_plus/lib/src/widgets/bsmallah_widget.dart b/packages/qcf_quran_plus/lib/src/widgets/bsmallah_widget.dart
+index d2e6d64..5c1fb1c 100644
+--- a/packages/qcf_quran_plus/lib/src/widgets/bsmallah_widget.dart
++++ b/packages/qcf_quran_plus/lib/src/widgets/bsmallah_widget.dart
+@@ -3,7 +3,15 @@ import '../utils/quran_text_styles.dart';
+ 
+ /// A widget that renders the Basmallah (Bismillah) with specific calligraphic styles.
+ class BasmallahWidget extends StatelessWidget {
+-  const BasmallahWidget(this.surahNumber, {super.key});
++  const BasmallahWidget(
++    this.surahNumber, {
++    super.key,
++    this.inkColor = const Color(0xFF1B1C1A),
++  });
++
++  /// Ink for the basmala. It sits on the mushaf page, so this comes from the
++  /// page surface, never from the app theme.
++  final Color inkColor;
+ 
+   /// The index of the Surah used to determine the correct Basmallah glyph.
+   final int surahNumber;
+@@ -20,7 +28,7 @@ class BasmallahWidget extends StatelessWidget {
+           // Utilizing the helper class for consistent Quranic typography
+           style: QuranTextStyles.basmallahStyle(
+             fontSize: 20,
+-            color: Theme.of(context).textTheme.bodyLarge?.color,
++            color: inkColor,
+           ),
+         ),
+       ),
+diff --git a/packages/qcf_quran_plus/lib/src/widgets/quran_page_view.dart b/packages/qcf_quran_plus/lib/src/widgets/quran_page_view.dart
+index 22ed59d..468b2cd 100644
+--- a/packages/qcf_quran_plus/lib/src/widgets/quran_page_view.dart
++++ b/packages/qcf_quran_plus/lib/src/widgets/quran_page_view.dart
+@@ -35,6 +35,8 @@ class QuranPageView extends StatelessWidget {
+   surahHeaderBuilder;
+   final Widget Function(BuildContext context, int surahNumber)?
+   basmallahBuilder;
++  /// Legacy flag. The page paints its own surface, so its ink is derived from
++  /// that surface (see [pageIsDarkFor]) instead of following the app theme.
+   final bool isDarkMode;
+   final TextStyle? ayahStyle;
+   final Color? pageBackgroundColor;
+@@ -69,13 +71,30 @@ class QuranPageView extends StatelessWidget {
+     return processor.staticPages;
+   }
+ 
++  /// Whether a page surface is dark, and so needs light ink.
++  ///
++  /// This is the single source of truth for page ink. Deriving it from the
++  /// surface rather than from the app theme is what stops a cream page from
++  /// being painted with dark-theme (light) ink, which makes the text vanish.
++  static bool pageIsDarkFor(Color background) =>
++      background.computeLuminance() < 0.5;
++
++  /// The ink colour for text painted directly on [background].
++  static Color pageInkFor(Color background) =>
++      pageIsDarkFor(background) ? Colors.white : const Color(0xFF1B1C1A);
++
+   @override
+   Widget build(BuildContext context) {
++    final Color pageSurface =
++        pageBackgroundColor ?? Theme.of(context).colorScheme.surface;
++    final bool pageIsDark = pageIsDarkFor(pageSurface);
++    final Color pageInk = pageInkFor(pageSurface);
++
+     // Force Right-to-Left (RTL) text direction for Arabic
+     return Directionality(
+       textDirection: TextDirection.rtl,
+       child: Container(
+-        color: pageBackgroundColor ?? Colors.transparent,
++        color: pageSurface,
+         child: PageView.builder(
+           allowImplicitScrolling:
+               false, // Pre-render adjacent pages for smoother scrolling
+@@ -111,7 +130,8 @@ class QuranPageView extends StatelessWidget {
+                     surahHeaderBuilder: surahHeaderBuilder,
+                     basmallahBuilder: basmallahBuilder,
+                     ayahStyle: ayahStyle,
+-                    isDark: isDarkMode,
++                    isDark: pageIsDark,
++                    inkColor: pageInk,
+                   ),
+                 ),
+ 
+@@ -143,6 +163,7 @@ class QuranSinglePageWidget extends StatelessWidget {
+   final TextStyle? ayahStyle;
+   final bool isTajweed;
+   final bool isDark;
++  final Color inkColor;
+ 
+   const QuranSinglePageWidget({
+     super.key,
+@@ -156,6 +177,7 @@ class QuranSinglePageWidget extends StatelessWidget {
+     this.basmallahBuilder,
+     this.ayahStyle,
+     required this.isDark,
++    required this.inkColor,
+     this.isTajweed = true,
+   });
+ 
+@@ -192,12 +214,18 @@ class QuranSinglePageWidget extends StatelessWidget {
+               // Display Surah Header if verses exist on this page
+               if (page.ayahs.isNotEmpty)
+                 surahHeaderBuilder?.call(context, page.ayahs[0].surahNumber) ??
+-                    SurahHeaderWidget(suraNumber: page.ayahs[0].surahNumber),
++                    SurahHeaderWidget(
++                      suraNumber: page.ayahs[0].surahNumber,
++                      inkColor: inkColor,
++                    ),
+ 
+               // Display Basmallah on page 2 (Al-Baqarah)
+               if (page.pageNumber == 2 && page.ayahs.isNotEmpty)
+                 basmallahBuilder?.call(context, page.ayahs[0].surahNumber) ??
+-                    BasmallahWidget(page.ayahs[0].surahNumber),
++                    BasmallahWidget(
++                      page.ayahs[0].surahNumber,
++                      inkColor: inkColor,
++                    ),
+ 
+               // Render the actual lines of the Quran text
+               ...page.lines.map(
+diff --git a/packages/qcf_quran_plus/lib/src/widgets/surah_header_widget.dart b/packages/qcf_quran_plus/lib/src/widgets/surah_header_widget.dart
+index 29fe91a..493616d 100644
+--- a/packages/qcf_quran_plus/lib/src/widgets/surah_header_widget.dart
++++ b/packages/qcf_quran_plus/lib/src/widgets/surah_header_widget.dart
+@@ -9,7 +9,15 @@ class SurahHeaderWidget extends StatelessWidget {
+   /// The index of the Surah (1-114).
+   final int suraNumber;
+ 
+-  const SurahHeaderWidget({super.key, required this.suraNumber});
++  /// Ink for the surah name. The header sits on the mushaf page, so this comes
++  /// from the page surface, never from the app theme.
++  final Color inkColor;
++
++  const SurahHeaderWidget({
++    super.key,
++    required this.suraNumber,
++    this.inkColor = const Color(0xFF1B1C1A),
++  });
+ 
+   @override
+   Widget build(BuildContext context) {
+@@ -46,7 +54,7 @@ class SurahHeaderWidget extends StatelessWidget {
+                   text: "$suraNumber",
+                   style: QuranTextStyles.surahHeaderStyle(
+                     fontSize: dynamicFontSize,
+-                    color: Theme.of(context).textTheme.bodyLarge?.color,
++                    color: inkColor,
+                   ),
+                 ),
+               ),
+diff --git a/pubspec.lock b/pubspec.lock
+index 971de20..856a69e 100644
+--- a/pubspec.lock
++++ b/pubspec.lock
+@@ -505,10 +505,10 @@ packages:
+     dependency: transitive
+     description:
+       name: hooks
+-      sha256: "03a564c3704524ee0f7fc56fc621e8796cc2eb8c24d1f1a33b34979815b285c4"
++      sha256: "9a62a50b50b769a737bc0a8ff381f333529df3ab746b2f6b02e83760231455ba"
+       url: "https://pub.dev"
+     source: hosted
+-    version: "2.1.0"
++    version: "2.0.2"
+   html:
+     dependency: transitive
+     description:
+@@ -617,10 +617,10 @@ packages:
+     dependency: "direct main"
+     description:
+       name: intl
+-      sha256: "1ca20c894b1717686a2319b8548763d812bc0aabdac580420a44c5178c57a867"
++      sha256: "3df61194eb431efc39c4ceba583b95633a403f46c9fd341e550ce0bfa50e9aa5"
+       url: "https://pub.dev"
+     source: hosted
+-    version: "0.20.3"
++    version: "0.20.2"
+   jni:
+     dependency: transitive
+     description:
+@@ -745,10 +745,10 @@ packages:
+     dependency: transitive
+     description:
+       name: matcher
+-      sha256: "31bd099b47c10cd1aeb55146a2d46ce0277630ecef3f7dae54ad7873f36696cd"
++      sha256: dc0b7dc7651697ea4ff3e69ef44b0407ea32c487a39fff6a4004fa585e901861
+       url: "https://pub.dev"
+     source: hosted
+-    version: "0.12.20"
++    version: "0.12.19"
+   material_color_utilities:
+     dependency: transitive
+     description:
+@@ -761,10 +761,10 @@ packages:
+     dependency: transitive
+     description:
+       name: meta
+-      sha256: "307249ce4ff29d58a18e97f6345f539382eb9c9c29ecda628900f31de0443dd9"
++      sha256: "1741988757a65eb6b36abe716829688cf01910bbf91c34354ff7ec1c3de2b349"
+       url: "https://pub.dev"
+     source: hosted
+-    version: "1.19.0"
++    version: "1.18.0"
+   mime:
+     dependency: transitive
+     description:
+@@ -989,14 +989,6 @@ packages:
+       url: "https://pub.dev"
+     source: hosted
+     version: "2.2.0"
+-  qcf_quran:
+-    dependency: "direct main"
+-    description:
+-      name: qcf_quran
+-      sha256: "86c09ebe96008a3e1f7e73780f2ba4406fa861766b4e67710a41611e57c16f3a"
+-      url: "https://pub.dev"
+-    source: hosted
+-    version: "0.0.5"
+   qcf_quran_plus:
+     dependency: "direct main"
+     description:
+@@ -1015,10 +1007,10 @@ packages:
+     dependency: transitive
+     description:
+       name: record_use
+-      sha256: af37186ff9ede46fa32f152526c48f46c5b3ad7d3d5a566140cb5df3dc4ed737
++      sha256: "2551bd8eecfe95d14ae75f6021ad0248be5c27f138c2ec12fcb52b500b3ba1ed"
+       url: "https://pub.dev"
+     source: hosted
+-    version: "1.0.0"
++    version: "0.6.0"
+   rxdart:
+     dependency: transitive
+     description:
+@@ -1252,10 +1244,10 @@ packages:
+     dependency: transitive
+     description:
+       name: test_api
+-      sha256: "2a122cbe059f8b610d3a5415f42e255b6c17b1f21eee1d960f31080237fb4f11"
++      sha256: "949a932224383300f01be9221c39180316445ecb8e7547f70a41a35bf421fb9e"
+       url: "https://pub.dev"
+     source: hosted
+-    version: "0.7.12"
++    version: "0.7.11"
+   timezone:
+     dependency: "direct main"
+     description:
+@@ -1316,10 +1308,10 @@ packages:
+     dependency: transitive
+     description:
+       name: vector_math
+-      sha256: f36f9f3be64c6198714492bb455c11056e33e2f85d9a0b676a48301e44fdcf47
++      sha256: d530bd74fea330e6e364cda7a85019c434070188383e1cd8d9777ee586914c5b
+       url: "https://pub.dev"
+     source: hosted
+-    version: "2.4.2"
++    version: "2.2.0"
+   visibility_detector:
+     dependency: "direct main"
+     description:
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 278403c..b3e6326 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -32,7 +32,6 @@ dependencies:
+     path: ./quran-1.2.2
+   sqflite: ^2.4.3
+   path: ^1.9.1
+-  qcf_quran: ^0.0.5
+   flutter_bloc: ^8.1.3
+   shimmer: ^3.0.0
+   modal_bottom_sheet: ^3.0.0
+@@ -83,13 +82,6 @@ flutter:
+     - assets/images/
+ 
+   fonts:
+-    - family: AmiriQuran
+-      fonts:
+-        - asset: assets/fonts/AmiriQuran-Regular.ttf
+-
+-    - family: Taha
+-      fonts:
+-        - asset: assets/fonts/taha.ttf
+     - family: me
+       fonts:
+         - asset: assets/fonts/me_quran.ttf
+@@ -98,2477 +90,6 @@ flutter:
+       fonts:
+         - asset: assets/fonts/UthmanicHafs1 Ver13.otf
+ 
+-    - family: "qaloon"
+-      fonts:
+-        - asset: assets/fonts/qaloon.ttf
+-
+-    - family: "pdsm"
+-      fonts:
+-        - asset: assets/fonts/pdms.otf
+-    - family: cairo
+-      fonts:
+-        - asset: assets/fonts/Cairo-Regular.ttf
+-        - asset: assets/fonts/Cairo-Bold.ttf
+-          weight: 700
+-    - family: "noor ehuda"
+-      fonts:
+-        - asset: assets/fonts/noorehuda-org.ttf
+-
+-    - family: "hafs-nastaleeq-ver10-org"
+-      fonts:
+-        - asset: assets/fonts/hafs-nastaleeq-ver10-org.otf
+-    - family: "hafs-smart-07"
+-      fonts:
+-        - asset: assets/fonts/hafs-smart-07.woff
+-
+-    - family: "jomhuria-regular-full-org"
+-      fonts:
+-        - asset: assets/fonts/jomhuria-regular-full-org.ttf
+-
+-    - family: "mada-regular-full"
+-      fonts:
+-        - asset: assets/fonts/mada-regular-full.ttf
+-    - family: "markazi-text-regular-full-org"
+-      fonts:
+-        - asset: assets/fonts/markazi-text-regular-full-org.ttf
+-    - family: "noto-kufi-arabic-regular-full"
+-      fonts:
+-        - asset: assets/fonts/noto-kufi-arabic-regular-full.ttf
+-
+-    - family: "qumbul-v7-full"
+-      fonts:
+-        - asset: assets/fonts/qumbul-v7-full.ttf
+-    - family: "qur-std"
+-      fonts:
+-        - asset: assets/fonts/qur-std.ttf
+-
+-    - family: "shorooq-full-org"
+-      fonts:
+-        - asset: assets/fonts/shorooq-full-org.ttf
+-
+     - family: "arsura"
+       fonts:
+         - asset: assets/fonts/arsura.ttf
+-
+-    - family: "KFGQPC Uthmanic Script HAFS Regular"
+-      fonts:
+-        - asset: assets/fonts/KFGQPC Uthmanic Script HAFS Regular.otf
+-    - family: "roboto"
+-      fonts:
+-        - asset: assets/fonts/roboto.ttf
+-
+-    - family: QCF_P001
+-      fonts:
+-        - asset: assets\fonts\v2woff\p1.woff
+-
+-    - family: QCF_P002
+-      fonts:
+-          - asset: assets\fonts\v2woff\p2.woff
+-
+-    - family: QCF_P003
+-      fonts:
+-        - asset: assets\fonts\v2woff\p3.woff
+-
+-    - family: QCF_P004
+-      fonts:
+-        - asset: assets\fonts\v2woff\p4.woff
+-
+-    - family: QCF_P005
+-      fonts:
+-        - asset: assets\fonts\v2woff\p5.woff
+-
+-    - family: QCF_P006
+-      fonts:
+-        - asset: assets\fonts\v2woff\p6.woff
+-
+-    - family: QCF_P007
+-      fonts:
+-        - asset: assets\fonts\v2woff\p7.woff
+-
+-    - family: QCF_P008
+-      fonts:
+-        - asset: assets\fonts\v2woff\p8.woff
+-
+-    - family: QCF_P009
+-      fonts:
+-        - asset: assets\fonts\v2woff\p9.woff
+-
+-    - family: QCF_P010
+-      fonts:
+-        - asset: assets\fonts\v2woff\p10.woff
+-
+-    - family: QCF_P011
+-      fonts:
+-        - asset: assets\fonts\v2woff\p11.woff
+-
+-    - family: QCF_P012
+-      fonts:
+-        - asset: assets\fonts\v2woff\p12.woff
+-
+-    - family: QCF_P013
+-      fonts:
+-        - asset: assets\fonts\v2woff\p13.woff
+-
+-    - family: QCF_P014
+-      fonts:
+-        - asset: assets\fonts\v2woff\p14.woff
+-
+-    - family: QCF_P015
+-      fonts:
+-        - asset: assets\fonts\v2woff\p15.woff
+-
+-    - family: QCF_P016
+-      fonts:
+-        - asset: assets\fonts\v2woff\p16.woff
+-
+-    - family: QCF_P017
+-      fonts:
+-        - asset: assets\fonts\v2woff\p17.woff
+-
+-    - family: QCF_P018
+-      fonts:
+-        - asset: assets\fonts\v2woff\p18.woff
+-
+-    - family: QCF_P019
+-      fonts:
+-        - asset: assets\fonts\v2woff\p19.woff
+-
+-    - family: QCF_P020
+-      fonts:
+-        - asset: assets\fonts\v2woff\p20.woff
+-
+-    - family: QCF_P021
+-      fonts:
+-        - asset: assets\fonts\v2woff\p21.woff
+-
+-    - family: QCF_P022
+-      fonts:
+-        - asset: assets\fonts\v2woff\p22.woff
+-
+-    - family: QCF_P023
+-      fonts:
+-        - asset: assets\fonts\v2woff\p23.woff
+-
+-    - family: QCF_P024
+-      fonts:
+-        - asset: assets\fonts\v2woff\p24.woff
+-
+-    - family: QCF_P025
+-      fonts:
+-        - asset: assets\fonts\v2woff\p25.woff
+-
+-    - family: QCF_P026
+-      fonts:
+-        - asset: assets\fonts\v2woff\p26.woff
+-
+-    - family: QCF_P027
+-      fonts:
+-        - asset: assets\fonts\v2woff\p27.woff
+-
+-    - family: QCF_P028
+-      fonts:
+-        - asset: assets\fonts\v2woff\p28.woff
+-
+-    - family: QCF_P029
+-      fonts:
+-        - asset: assets\fonts\v2woff\p29.woff
+-
+-    - family: QCF_P030
+-      fonts:
+-        - asset: assets\fonts\v2woff\p30.woff
+-
+-    - family: QCF_P031
+-      fonts:
+-        - asset: assets\fonts\v2woff\p31.woff
+-
+-    - family: QCF_P032
+-      fonts:
+-        - asset: assets\fonts\v2woff\p32.woff
+-
+-    - family: QCF_P033
+-      fonts:
+-        - asset: assets\fonts\v2woff\p33.woff
+-
+-    - family: QCF_P034
+-      fonts:
+-        - asset: assets\fonts\v2woff\p34.woff
+-
+-    - family: QCF_P035
+-      fonts:
+-        - asset: assets\fonts\v2woff\p35.woff
+-
+-    - family: QCF_P036
+-      fonts:
+-        - asset: assets\fonts\v2woff\p36.woff
+-
+-    - family: QCF_P037
+-      fonts:
+-        - asset: assets\fonts\v2woff\p37.woff
+-
+-    - family: QCF_P038
+-      fonts:
+-        - asset: assets\fonts\v2woff\p38.woff
+-
+-    - family: QCF_P039
+-      fonts:
+-        - asset: assets\fonts\v2woff\p39.woff
+-
+-    - family: QCF_P040
+-      fonts:
+-        - asset: assets\fonts\v2woff\p40.woff
+-
+-    - family: QCF_P041
+-      fonts:
+-        - asset: assets\fonts\v2woff\p41.woff
+-
+-    - family: QCF_P042
+-      fonts:
+-        - asset: assets\fonts\v2woff\p42.woff
+-
+-    - family: QCF_P043
+-      fonts:
+-        - asset: assets\fonts\v2woff\p43.woff
+-
+-    - family: QCF_P044
+-      fonts:
+-        - asset: assets\fonts\v2woff\p44.woff
+-
+-    - family: QCF_P045
+-      fonts:
+-        - asset: assets\fonts\v2woff\p45.woff
+-
+-    - family: QCF_P046
+-      fonts:
+-        - asset: assets\fonts\v2woff\p46.woff
+-
+-    - family: QCF_P047
+-      fonts:
+-        - asset: assets\fonts\v2woff\p47.woff
+-
+-    - family: QCF_P048
+-      fonts:
+-        - asset: assets\fonts\v2woff\p48.woff
+-
+-    - family: QCF_P049
+-      fonts:
+-        - asset: assets\fonts\v2woff\p49.woff
+-
+-    - family: QCF_P050
+-      fonts:
+-        - asset: assets\fonts\v2woff\p50.woff
+-
+-    - family: QCF_P051
+-      fonts:
+-        - asset: assets\fonts\v2woff\p51.woff
+-
+-    - family: QCF_P052
+-      fonts:
+-        - asset: assets\fonts\v2woff\p52.woff
+-
+-    - family: QCF_P053
+-      fonts:
+-        - asset: assets\fonts\v2woff\p53.woff
+-
+-    - family: QCF_P054
+-      fonts:
+-        - asset: assets\fonts\v2woff\p54.woff
+-
+-    - family: QCF_P055
+-      fonts:
+-        - asset: assets\fonts\v2woff\p55.woff
+-
+-    - family: QCF_P056
+-      fonts:
+-        - asset: assets\fonts\v2woff\p56.woff
+-
+-    - family: QCF_P057
+-      fonts:
+-        - asset: assets\fonts\v2woff\p57.woff
+-
+-    - family: QCF_P058
+-      fonts:
+-        - asset: assets\fonts\v2woff\p58.woff
+-
+-    - family: QCF_P059
+-      fonts:
+-        - asset: assets\fonts\v2woff\p59.woff
+-
+-    - family: QCF_P060
+-      fonts:
+-        - asset: assets\fonts\v2woff\p60.woff
+-
+-    - family: QCF_P061
+-      fonts:
+-        - asset: assets\fonts\v2woff\p61.woff
+-
+-    - family: QCF_P062
+-      fonts:
+-        - asset: assets\fonts\v2woff\p62.woff
+-
+-    - family: QCF_P063
+-      fonts:
+-        - asset: assets\fonts\v2woff\p63.woff
+-
+-    - family: QCF_P064
+-      fonts:
+-        - asset: assets\fonts\v2woff\p64.woff
+-
+-    - family: QCF_P065
+-      fonts:
+-        - asset: assets\fonts\v2woff\p65.woff
+-
+-    - family: QCF_P066
+-      fonts:
+-        - asset: assets\fonts\v2woff\p66.woff
+-
+-    - family: QCF_P067
+-      fonts:
+-        - asset: assets\fonts\v2woff\p67.woff
+-
+-    - family: QCF_P068
+-      fonts:
+-        - asset: assets\fonts\v2woff\p68.woff
+-
+-    - family: QCF_P069
+-      fonts:
+-        - asset: assets\fonts\v2woff\p69.woff
+-
+-    - family: QCF_P070
+-      fonts:
+-        - asset: assets\fonts\v2woff\p70.woff
+-
+-    - family: QCF_P071
+-      fonts:
+-        - asset: assets\fonts\v2woff\p71.woff
+-
+-    - family: QCF_P072
+-      fonts:
+-        - asset: assets\fonts\v2woff\p72.woff
+-
+-    - family: QCF_P073
+-      fonts:
+-        - asset: assets\fonts\v2woff\p73.woff
+-
+-    - family: QCF_P074
+-      fonts:
+-        - asset: assets\fonts\v2woff\p74.woff
+-
+-    - family: QCF_P075
+-      fonts:
+-        - asset: assets\fonts\v2woff\p75.woff
+-
+-    - family: QCF_P076
+-      fonts:
+-        - asset: assets\fonts\v2woff\p76.woff
+-
+-    - family: QCF_P077
+-      fonts:
+-        - asset: assets\fonts\v2woff\p77.woff
+-
+-    - family: QCF_P078
+-      fonts:
+-        - asset: assets\fonts\v2woff\p78.woff
+-
+-    - family: QCF_P079
+-      fonts:
+-        - asset: assets\fonts\v2woff\p79.woff
+-
+-    - family: QCF_P080
+-      fonts:
+-        - asset: assets\fonts\v2woff\p80.woff
+-
+-    - family: QCF_P081
+-      fonts:
+-        - asset: assets\fonts\v2woff\p81.woff
+-
+-    - family: QCF_P082
+-      fonts:
+-        - asset: assets\fonts\v2woff\p82.woff
+-
+-    - family: QCF_P083
+-      fonts:
+-        - asset: assets\fonts\v2woff\p83.woff
+-
+-    - family: QCF_P084
+-      fonts:
+-        - asset: assets\fonts\v2woff\p84.woff
+-
+-    - family: QCF_P085
+-      fonts:
+-        - asset: assets\fonts\v2woff\p85.woff
+-
+-    - family: QCF_P086
+-      fonts:
+-        - asset: assets\fonts\v2woff\p86.woff
+-
+-    - family: QCF_P087
+-      fonts:
+-        - asset: assets\fonts\v2woff\p87.woff
+-
+-    - family: QCF_P088
+-      fonts:
+-        - asset: assets\fonts\v2woff\p88.woff
+-
+-    - family: QCF_P089
+-      fonts:
+-        - asset: assets\fonts\v2woff\p89.woff
+-
+-    - family: QCF_P090
+-      fonts:
+-        - asset: assets\fonts\v2woff\p90.woff
+-
+-    - family: QCF_P091
+-      fonts:
+-        - asset: assets\fonts\v2woff\p91.woff
+-
+-    - family: QCF_P092
+-      fonts:
+-        - asset: assets\fonts\v2woff\p92.woff
+-
+-    - family: QCF_P093
+-      fonts:
+-        - asset: assets\fonts\v2woff\p93.woff
+-
+-    - family: QCF_P094
+-      fonts:
+-        - asset: assets\fonts\v2woff\p94.woff
+-
+-    - family: QCF_P095
+-      fonts:
+-        - asset: assets\fonts\v2woff\p95.woff
+-
+-    - family: QCF_P096
+-      fonts:
+-        - asset: assets\fonts\v2woff\p96.woff
+-
+-    - family: QCF_P097
+-      fonts:
+-        - asset: assets\fonts\v2woff\p97.woff
+-
+-    - family: QCF_P098
+-      fonts:
+-        - asset: assets\fonts\v2woff\p98.woff
+-
+-    - family: QCF_P099
+-      fonts:
+-        - asset: assets\fonts\v2woff\p99.woff
+-
+-    - family: QCF_P100
+-      fonts:
+-        - asset: assets\fonts\v2woff\p100.woff
+-
+-    - family: QCF_P101
+-      fonts:
+-        - asset: assets\fonts\v2woff\p101.woff
+-
+-    - family: QCF_P102
+-      fonts:
+-        - asset: assets\fonts\v2woff\p102.woff
+-
+-    - family: QCF_P103
+-      fonts:
+-        - asset: assets\fonts\v2woff\p103.woff
+-
+-    - family: QCF_P104
+-      fonts:
+-        - asset: assets\fonts\v2woff\p104.woff
+-
+-    - family: QCF_P105
+-      fonts:
+-        - asset: assets\fonts\v2woff\p105.woff
+-
+-    - family: QCF_P106
+-      fonts:
+-        - asset: assets\fonts\v2woff\p106.woff
+-
+-    - family: QCF_P107
+-      fonts:
+-        - asset: assets\fonts\v2woff\p107.woff
+-
+-    - family: QCF_P108
+-      fonts:
+-        - asset: assets\fonts\v2woff\p108.woff
+-
+-    - family: QCF_P109
+-      fonts:
+-        - asset: assets\fonts\v2woff\p109.woff
+-
+-    - family: QCF_P110
+-      fonts:
+-        - asset: assets\fonts\v2woff\p110.woff
+-
+-    - family: QCF_P111
+-      fonts:
+-        - asset: assets\fonts\v2woff\p111.woff
+-
+-    - family: QCF_P112
+-      fonts:
+-        - asset: assets\fonts\v2woff\p112.woff
+-
+-    - family: QCF_P113
+-      fonts:
+-        - asset: assets\fonts\v2woff\p113.woff
+-
+-    - family: QCF_P114
+-      fonts:
+-        - asset: assets\fonts\v2woff\p114.woff
+-
+-    - family: QCF_P115
+-      fonts:
+-        - asset: assets\fonts\v2woff\p115.woff
+-
+-    - family: QCF_P116
+-      fonts:
+-        - asset: assets\fonts\v2woff\p116.woff
+-
+-    - family: QCF_P117
+-      fonts:
+-        - asset: assets\fonts\v2woff\p117.woff
+-
+-    - family: QCF_P118
+-      fonts:
+-        - asset: assets\fonts\v2woff\p118.woff
+-
+-    - family: QCF_P119
+-      fonts:
+-        - asset: assets\fonts\v2woff\p119.woff
+-
+-    - family: QCF_P120
+-      fonts:
+-        - asset: assets\fonts\v2woff\p120.woff
+-
+-    - family: QCF_P121
+-      fonts:
+-        - asset: assets\fonts\v2woff\p121.woff
+-
+-    - family: QCF_P122
+-      fonts:
+-        - asset: assets\fonts\v2woff\p122.woff
+-
+-    - family: QCF_P123
+-      fonts:
+-        - asset: assets\fonts\v2woff\p123.woff
+-
+-    - family: QCF_P124
+-      fonts:
+-        - asset: assets\fonts\v2woff\p124.woff
+-
+-    - family: QCF_P125
+-      fonts:
+-        - asset: assets\fonts\v2woff\p125.woff
+-
+-    - family: QCF_P126
+-      fonts:
+-        - asset: assets\fonts\v2woff\p126.woff
+-
+-    - family: QCF_P127
+-      fonts:
+-        - asset: assets\fonts\v2woff\p127.woff
+-
+-    - family: QCF_P128
+-      fonts:
+-        - asset: assets\fonts\v2woff\p128.woff
+-
+-    - family: QCF_P129
+-      fonts:
+-        - asset: assets\fonts\v2woff\p129.woff
+-
+-    - family: QCF_P130
+-      fonts:
+-        - asset: assets\fonts\v2woff\p130.woff
+-
+-    - family: QCF_P131
+-      fonts:
+-        - asset: assets\fonts\v2woff\p131.woff
+-
+-    - family: QCF_P132
+-      fonts:
+-        - asset: assets\fonts\v2woff\p132.woff
+-
+-    - family: QCF_P133
+-      fonts:
+-        - asset: assets\fonts\v2woff\p133.woff
+-
+-    - family: QCF_P134
+-      fonts:
+-        - asset: assets\fonts\v2woff\p134.woff
+-
+-    - family: QCF_P135
+-      fonts:
+-        - asset: assets\fonts\v2woff\p135.woff
+-
+-    - family: QCF_P136
+-      fonts:
+-        - asset: assets\fonts\v2woff\p136.woff
+-
+-    - family: QCF_P137
+-      fonts:
+-        - asset: assets\fonts\v2woff\p137.woff
+-
+-    - family: QCF_P138
+-      fonts:
+-        - asset: assets\fonts\v2woff\p138.woff
+-
+-    - family: QCF_P139
+-      fonts:
+-        - asset: assets\fonts\v2woff\p139.woff
+-
+-    - family: QCF_P140
+-      fonts:
+-        - asset: assets\fonts\v2woff\p140.woff
+-
+-    - family: QCF_P141
+-      fonts:
+-        - asset: assets\fonts\v2woff\p141.woff
+-
+-    - family: QCF_P142
+-      fonts:
+-        - asset: assets\fonts\v2woff\p142.woff
+-
+-    - family: QCF_P143
+-      fonts:
+-        - asset: assets\fonts\v2woff\p143.woff
+-
+-    - family: QCF_P144
+-      fonts:
+-        - asset: assets\fonts\v2woff\p144.woff
+-
+-    - family: QCF_P145
+-      fonts:
+-        - asset: assets\fonts\v2woff\p145.woff
+-
+-    - family: QCF_P146
+-      fonts:
+-        - asset: assets\fonts\v2woff\p146.woff
+-
+-    - family: QCF_P147
+-      fonts:
+-        - asset: assets\fonts\v2woff\p147.woff
+-
+-    - family: QCF_P148
+-      fonts:
+-        - asset: assets\fonts\v2woff\p148.woff
+-
+-    - family: QCF_P149
+-      fonts:
+-        - asset: assets\fonts\v2woff\p149.woff
+-
+-    - family: QCF_P150
+-      fonts:
+-        - asset: assets\fonts\v2woff\p150.woff
+-
+-    - family: QCF_P151
+-      fonts:
+-        - asset: assets\fonts\v2woff\p151.woff
+-
+-    - family: QCF_P152
+-      fonts:
+-        - asset: assets\fonts\v2woff\p152.woff
+-
+-    - family: QCF_P153
+-      fonts:
+-        - asset: assets\fonts\v2woff\p153.woff
+-
+-    - family: QCF_P154
+-      fonts:
+-        - asset: assets\fonts\v2woff\p154.woff
+-
+-    - family: QCF_P155
+-      fonts:
+-        - asset: assets\fonts\v2woff\p155.woff
+-
+-    - family: QCF_P156
+-      fonts:
+-        - asset: assets\fonts\v2woff\p156.woff
+-
+-    - family: QCF_P157
+-      fonts:
+-        - asset: assets\fonts\v2woff\p157.woff
+-
+-    - family: QCF_P158
+-      fonts:
+-        - asset: assets\fonts\v2woff\p158.woff
+-
+-    - family: QCF_P159
+-      fonts:
+-        - asset: assets\fonts\v2woff\p159.woff
+-
+-    - family: QCF_P160
+-      fonts:
+-        - asset: assets\fonts\v2woff\p160.woff
+-
+-    - family: QCF_P161
+-      fonts:
+-        - asset: assets\fonts\v2woff\p161.woff
+-
+-    - family: QCF_P162
+-      fonts:
+-        - asset: assets\fonts\v2woff\p162.woff
+-
+-    - family: QCF_P163
+-      fonts:
+-        - asset: assets\fonts\v2woff\p163.woff
+-
+-    - family: QCF_P164
+-      fonts:
+-        - asset: assets\fonts\v2woff\p164.woff
+-
+-    - family: QCF_P165
+-      fonts:
+-        - asset: assets\fonts\v2woff\p165.woff
+-
+-    - family: QCF_P166
+-      fonts:
+-        - asset: assets\fonts\v2woff\p166.woff
+-
+-    - family: QCF_P167
+-      fonts:
+-        - asset: assets\fonts\v2woff\p167.woff
+-
+-    - family: QCF_P168
+-      fonts:
+-        - asset: assets\fonts\v2woff\p168.woff
+-
+-    - family: QCF_P169
+-      fonts:
+-        - asset: assets\fonts\v2woff\p169.woff
+-
+-    - family: QCF_P170
+-      fonts:
+-        - asset: assets\fonts\v2woff\p170.woff
+-
+-    - family: QCF_P171
+-      fonts:
+-        - asset: assets\fonts\v2woff\p171.woff
+-
+-    - family: QCF_P172
+-      fonts:
+-        - asset: assets\fonts\v2woff\p172.woff
+-
+-    - family: QCF_P173
+-      fonts:
+-        - asset: assets\fonts\v2woff\p173.woff
+-
+-    - family: QCF_P174
+-      fonts:
+-        - asset: assets\fonts\v2woff\p174.woff
+-
+-    - family: QCF_P175
+-      fonts:
+-        - asset: assets\fonts\v2woff\p175.woff
+-
+-    - family: QCF_P176
+-      fonts:
+-        - asset: assets\fonts\v2woff\p176.woff
+-
+-    - family: QCF_P177
+-      fonts:
+-        - asset: assets\fonts\v2woff\p177.woff
+-
+-    - family: QCF_P178
+-      fonts:
+-        - asset: assets\fonts\v2woff\p178.woff
+-
+-    - family: QCF_P179
+-      fonts:
+-        - asset: assets\fonts\v2woff\p179.woff
+-
+-    - family: QCF_P180
+-      fonts:
+-        - asset: assets\fonts\v2woff\p180.woff
+-
+-    - family: QCF_P181
+-      fonts:
+-        - asset: assets\fonts\v2woff\p181.woff
+-
+-    - family: QCF_P182
+-      fonts:
+-        - asset: assets\fonts\v2woff\p182.woff
+-
+-    - family: QCF_P183
+-      fonts:
+-        - asset: assets\fonts\v2woff\p183.woff
+-
+-    - family: QCF_P184
+-      fonts:
+-        - asset: assets\fonts\v2woff\p184.woff
+-
+-    - family: QCF_P185
+-      fonts:
+-        - asset: assets\fonts\v2woff\p185.woff
+-
+-    - family: QCF_P186
+-      fonts:
+-        - asset: assets\fonts\v2woff\p186.woff
+-
+-    - family: QCF_P187
+-      fonts:
+-        - asset: assets\fonts\v2woff\p187.woff
+-
+-    - family: QCF_P188
+-      fonts:
+-        - asset: assets\fonts\v2woff\p188.woff
+-
+-    - family: QCF_P189
+-      fonts:
+-        - asset: assets\fonts\v2woff\p189.woff
+-
+-    - family: QCF_P190
+-      fonts:
+-        - asset: assets\fonts\v2woff\p190.woff
+-
+-    - family: QCF_P191
+-      fonts:
+-        - asset: assets\fonts\v2woff\p191.woff
+-
+-    - family: QCF_P192
+-      fonts:
+-        - asset: assets\fonts\v2woff\p192.woff
+-
+-    - family: QCF_P193
+-      fonts:
+-        - asset: assets\fonts\v2woff\p193.woff
+-
+-    - family: QCF_P194
+-      fonts:
+-        - asset: assets\fonts\v2woff\p194.woff
+-
+-    - family: QCF_P195
+-      fonts:
+-        - asset: assets\fonts\v2woff\p195.woff
+-
+-    - family: QCF_P196
+-      fonts:
+-        - asset: assets\fonts\v2woff\p196.woff
+-
+-    - family: QCF_P197
+-      fonts:
+-        - asset: assets\fonts\v2woff\p197.woff
+-
+-    - family: QCF_P198
+-      fonts:
+-        - asset: assets\fonts\v2woff\p198.woff
+-
+-    - family: QCF_P199
+-      fonts:
+-        - asset: assets\fonts\v2woff\p199.woff
+-
+-    - family: QCF_P200
+-      fonts:
+-        - asset: assets\fonts\v2woff\p200.woff
+-
+-    - family: QCF_P201
+-      fonts:
+-        - asset: assets\fonts\v2woff\p201.woff
+-
+-    - family: QCF_P202
+-      fonts:
+-        - asset: assets\fonts\v2woff\p202.woff
+-
+-    - family: QCF_P203
+-      fonts:
+-        - asset: assets\fonts\v2woff\p203.woff
+-
+-    - family: QCF_P204
+-      fonts:
+-        - asset: assets\fonts\v2woff\p204.woff
+-
+-    - family: QCF_P205
+-      fonts:
+-        - asset: assets\fonts\v2woff\p205.woff
+-
+-    - family: QCF_P206
+-      fonts:
+-        - asset: assets\fonts\v2woff\p206.woff
+-
+-    - family: QCF_P207
+-      fonts:
+-        - asset: assets\fonts\v2woff\p207.woff
+-
+-    - family: QCF_P208
+-      fonts:
+-        - asset: assets\fonts\v2woff\p208.woff
+-
+-    - family: QCF_P209
+-      fonts:
+-        - asset: assets\fonts\v2woff\p209.woff
+-
+-    - family: QCF_P210
+-      fonts:
+-        - asset: assets\fonts\v2woff\p210.woff
+-
+-    - family: QCF_P211
+-      fonts:
+-        - asset: assets\fonts\v2woff\p211.woff
+-
+-    - family: QCF_P212
+-      fonts:
+-        - asset: assets\fonts\v2woff\p212.woff
+-
+-    - family: QCF_P213
+-      fonts:
+-        - asset: assets\fonts\v2woff\p213.woff
+-
+-    - family: QCF_P214
+-      fonts:
+-        - asset: assets\fonts\v2woff\p214.woff
+-
+-    - family: QCF_P215
+-      fonts:
+-        - asset: assets\fonts\v2woff\p215.woff
+-
+-    - family: QCF_P216
+-      fonts:
+-        - asset: assets\fonts\v2woff\p216.woff
+-
+-    - family: QCF_P217
+-      fonts:
+-        - asset: assets\fonts\v2woff\p217.woff
+-
+-    - family: QCF_P218
+-      fonts:
+-        - asset: assets\fonts\v2woff\p218.woff
+-
+-    - family: QCF_P219
+-      fonts:
+-        - asset: assets\fonts\v2woff\p219.woff
+-
+-    - family: QCF_P220
+-      fonts:
+-        - asset: assets\fonts\v2woff\p220.woff
+-
+-    - family: QCF_P221
+-      fonts:
+-        - asset: assets\fonts\v2woff\p221.woff
+-
+-    - family: QCF_P222
+-      fonts:
+-        - asset: assets\fonts\v2woff\p222.woff
+-
+-    - family: QCF_P223
+-      fonts:
+-        - asset: assets\fonts\v2woff\p223.woff
+-
+-    - family: QCF_P224
+-      fonts:
+-        - asset: assets\fonts\v2woff\p224.woff
+-
+-    - family: QCF_P225
+-      fonts:
+-        - asset: assets\fonts\v2woff\p225.woff
+-
+-    - family: QCF_P226
+-      fonts:
+-        - asset: assets\fonts\v2woff\p226.woff
+-
+-    - family: QCF_P227
+-      fonts:
+-        - asset: assets\fonts\v2woff\p227.woff
+-
+-    - family: QCF_P228
+-      fonts:
+-        - asset: assets\fonts\v2woff\p228.woff
+-
+-    - family: QCF_P229
+-      fonts:
+-        - asset: assets\fonts\v2woff\p229.woff
+-
+-    - family: QCF_P230
+-      fonts:
+-        - asset: assets\fonts\v2woff\p230.woff
+-
+-    - family: QCF_P231
+-      fonts:
+-        - asset: assets\fonts\v2woff\p231.woff
+-
+-    - family: QCF_P232
+-      fonts:
+-        - asset: assets\fonts\v2woff\p232.woff
+-
+-    - family: QCF_P233
+-      fonts:
+-        - asset: assets\fonts\v2woff\p233.woff
+-
+-    - family: QCF_P234
+-      fonts:
+-        - asset: assets\fonts\v2woff\p234.woff
+-
+-    - family: QCF_P235
+-      fonts:
+-        - asset: assets\fonts\v2woff\p235.woff
+-
+-    - family: QCF_P236
+-      fonts:
+-        - asset: assets\fonts\v2woff\p236.woff
+-
+-    - family: QCF_P237
+-      fonts:
+-        - asset: assets\fonts\v2woff\p237.woff
+-
+-    - family: QCF_P238
+-      fonts:
+-        - asset: assets\fonts\v2woff\p238.woff
+-
+-    - family: QCF_P239
+-      fonts:
+-        - asset: assets\fonts\v2woff\p239.woff
+-
+-    - family: QCF_P240
+-      fonts:
+-        - asset: assets\fonts\v2woff\p240.woff
+-
+-    - family: QCF_P241
+-      fonts:
+-        - asset: assets\fonts\v2woff\p241.woff
+-
+-    - family: QCF_P242
+-      fonts:
+-        - asset: assets\fonts\v2woff\p242.woff
+-
+-    - family: QCF_P243
+-      fonts:
+-        - asset: assets\fonts\v2woff\p243.woff
+-
+-    - family: QCF_P244
+-      fonts:
+-        - asset: assets\fonts\v2woff\p244.woff
+-
+-    - family: QCF_P245
+-      fonts:
+-        - asset: assets\fonts\v2woff\p245.woff
+-
+-    - family: QCF_P246
+-      fonts:
+-        - asset: assets\fonts\v2woff\p246.woff
+-
+-    - family: QCF_P247
+-      fonts:
+-        - asset: assets\fonts\v2woff\p247.woff
+-
+-    - family: QCF_P248
+-      fonts:
+-        - asset: assets\fonts\v2woff\p248.woff
+-
+-    - family: QCF_P249
+-      fonts:
+-        - asset: assets\fonts\v2woff\p249.woff
+-
+-    - family: QCF_P250
+-      fonts:
+-        - asset: assets\fonts\v2woff\p250.woff
+-
+-    - family: QCF_P251
+-      fonts:
+-        - asset: assets\fonts\v2woff\p251.woff
+-
+-    - family: QCF_P252
+-      fonts:
+-        - asset: assets\fonts\v2woff\p252.woff
+-
+-    - family: QCF_P253
+-      fonts:
+-        - asset: assets\fonts\v2woff\p253.woff
+-
+-    - family: QCF_P254
+-      fonts:
+-        - asset: assets\fonts\v2woff\p254.woff
+-
+-    - family: QCF_P255
+-      fonts:
+-        - asset: assets\fonts\v2woff\p255.woff
+-
+-    - family: QCF_P256
+-      fonts:
+-        - asset: assets\fonts\v2woff\p256.woff
+-
+-    - family: QCF_P257
+-      fonts:
+-        - asset: assets\fonts\v2woff\p257.woff
+-
+-    - family: QCF_P258
+-      fonts:
+-        - asset: assets\fonts\v2woff\p258.woff
+-
+-    - family: QCF_P259
+-      fonts:
+-        - asset: assets\fonts\v2woff\p259.woff
+-
+-    - family: QCF_P260
+-      fonts:
+-        - asset: assets\fonts\v2woff\p260.woff
+-
+-    - family: QCF_P261
+-      fonts:
+-        - asset: assets\fonts\v2woff\p261.woff
+-
+-    - family: QCF_P262
+-      fonts:
+-        - asset: assets\fonts\v2woff\p262.woff
+-
+-    - family: QCF_P263
+-      fonts:
+-        - asset: assets\fonts\v2woff\p263.woff
+-
+-    - family: QCF_P264
+-      fonts:
+-        - asset: assets\fonts\v2woff\p264.woff
+-
+-    - family: QCF_P265
+-      fonts:
+-        - asset: assets\fonts\v2woff\p265.woff
+-
+-    - family: QCF_P266
+-      fonts:
+-        - asset: assets\fonts\v2woff\p266.woff
+-
+-    - family: QCF_P267
+-      fonts:
+-        - asset: assets\fonts\v2woff\p267.woff
+-
+-    - family: QCF_P268
+-      fonts:
+-        - asset: assets\fonts\v2woff\p268.woff
+-
+-    - family: QCF_P269
+-      fonts:
+-        - asset: assets\fonts\v2woff\p269.woff
+-
+-    - family: QCF_P270
+-      fonts:
+-        - asset: assets\fonts\v2woff\p270.woff
+-
+-    - family: QCF_P271
+-      fonts:
+-        - asset: assets\fonts\v2woff\p271.woff
+-
+-    - family: QCF_P272
+-      fonts:
+-        - asset: assets\fonts\v2woff\p272.woff
+-
+-    - family: QCF_P273
+-      fonts:
+-        - asset: assets\fonts\v2woff\p273.woff
+-
+-    - family: QCF_P274
+-      fonts:
+-        - asset: assets\fonts\v2woff\p274.woff
+-
+-    - family: QCF_P275
+-      fonts:
+-        - asset: assets\fonts\v2woff\p275.woff
+-
+-    - family: QCF_P276
+-      fonts:
+-        - asset: assets\fonts\v2woff\p276.woff
+-
+-    - family: QCF_P277
+-      fonts:
+-        - asset: assets\fonts\v2woff\p277.woff
+-
+-    - family: QCF_P278
+-      fonts:
+-        - asset: assets\fonts\v2woff\p278.woff
+-
+-    - family: QCF_P279
+-      fonts:
+-        - asset: assets\fonts\v2woff\p279.woff
+-
+-    - family: QCF_P280
+-      fonts:
+-        - asset: assets\fonts\v2woff\p280.woff
+-
+-    - family: QCF_P281
+-      fonts:
+-        - asset: assets\fonts\v2woff\p281.woff
+-
+-    - family: QCF_P282
+-      fonts:
+-        - asset: assets\fonts\v2woff\p282.woff
+-
+-    - family: QCF_P283
+-      fonts:
+-        - asset: assets\fonts\v2woff\p283.woff
+-
+-    - family: QCF_P284
+-      fonts:
+-        - asset: assets\fonts\v2woff\p284.woff
+-
+-    - family: QCF_P285
+-      fonts:
+-        - asset: assets\fonts\v2woff\p285.woff
+-
+-    - family: QCF_P286
+-      fonts:
+-        - asset: assets\fonts\v2woff\p286.woff
+-
+-    - family: QCF_P287
+-      fonts:
+-        - asset: assets\fonts\v2woff\p287.woff
+-
+-    - family: QCF_P288
+-      fonts:
+-        - asset: assets\fonts\v2woff\p288.woff
+-
+-    - family: QCF_P289
+-      fonts:
+-        - asset: assets\fonts\v2woff\p289.woff
+-
+-    - family: QCF_P290
+-      fonts:
+-        - asset: assets\fonts\v2woff\p290.woff
+-
+-    - family: QCF_P291
+-      fonts:
+-        - asset: assets\fonts\v2woff\p291.woff
+-
+-    - family: QCF_P292
+-      fonts:
+-        - asset: assets\fonts\v2woff\p292.woff
+-
+-    - family: QCF_P293
+-      fonts:
+-        - asset: assets\fonts\v2woff\p293.woff
+-
+-    - family: QCF_P294
+-      fonts:
+-        - asset: assets\fonts\v2woff\p294.woff
+-
+-    - family: QCF_P295
+-      fonts:
+-        - asset: assets\fonts\v2woff\p295.woff
+-
+-    - family: QCF_P296
+-      fonts:
+-        - asset: assets\fonts\v2woff\p296.woff
+-
+-    - family: QCF_P297
+-      fonts:
+-        - asset: assets\fonts\v2woff\p297.woff
+-
+-    - family: QCF_P298
+-      fonts:
+-        - asset: assets\fonts\v2woff\p298.woff
+-
+-    - family: QCF_P299
+-      fonts:
+-        - asset: assets\fonts\v2woff\p299.woff
+-
+-    - family: QCF_P300
+-      fonts:
+-        - asset: assets\fonts\v2woff\p300.woff
+-
+-    - family: QCF_P301
+-      fonts:
+-        - asset: assets\fonts\v2woff\p301.woff
+-
+-    - family: QCF_P302
+-      fonts:
+-        - asset: assets\fonts\v2woff\p302.woff
+-
+-    - family: QCF_P303
+-      fonts:
+-        - asset: assets\fonts\v2woff\p303.woff
+-
+-    - family: QCF_P304
+-      fonts:
+-        - asset: assets\fonts\v2woff\p304.woff
+-
+-    - family: QCF_P305
+-      fonts:
+-        - asset: assets\fonts\v2woff\p305.woff
+-
+-    - family: QCF_P306
+-      fonts:
+-        - asset: assets\fonts\v2woff\p306.woff
+-
+-    - family: QCF_P307
+-      fonts:
+-        - asset: assets\fonts\v2woff\p307.woff
+-
+-    - family: QCF_P308
+-      fonts:
+-        - asset: assets\fonts\v2woff\p308.woff
+-
+-    - family: QCF_P309
+-      fonts:
+-        - asset: assets\fonts\v2woff\p309.woff
+-
+-    - family: QCF_P310
+-      fonts:
+-        - asset: assets\fonts\v2woff\p310.woff
+-
+-    - family: QCF_P311
+-      fonts:
+-        - asset: assets\fonts\v2woff\p311.woff
+-
+-    - family: QCF_P312
+-      fonts:
+-        - asset: assets\fonts\v2woff\p312.woff
+-
+-    - family: QCF_P313
+-      fonts:
+-        - asset: assets\fonts\v2woff\p313.woff
+-
+-    - family: QCF_P314
+-      fonts:
+-        - asset: assets\fonts\v2woff\p314.woff
+-
+-    - family: QCF_P315
+-      fonts:
+-        - asset: assets\fonts\v2woff\p315.woff
+-
+-    - family: QCF_P316
+-      fonts:
+-        - asset: assets\fonts\v2woff\p316.woff
+-
+-    - family: QCF_P317
+-      fonts:
+-        - asset: assets\fonts\v2woff\p317.woff
+-
+-    - family: QCF_P318
+-      fonts:
+-        - asset: assets\fonts\v2woff\p318.woff
+-
+-    - family: QCF_P319
+-      fonts:
+-        - asset: assets\fonts\v2woff\p319.woff
+-
+-    - family: QCF_P320
+-      fonts:
+-        - asset: assets\fonts\v2woff\p320.woff
+-
+-    - family: QCF_P321
+-      fonts:
+-        - asset: assets\fonts\v2woff\p321.woff
+-
+-    - family: QCF_P322
+-      fonts:
+-        - asset: assets\fonts\v2woff\p322.woff
+-
+-    - family: QCF_P323
+-      fonts:
+-        - asset: assets\fonts\v2woff\p323.woff
+-
+-    - family: QCF_P324
+-      fonts:
+-        - asset: assets\fonts\v2woff\p324.woff
+-
+-    - family: QCF_P325
+-      fonts:
+-        - asset: assets\fonts\v2woff\p325.woff
+-
+-    - family: QCF_P326
+-      fonts:
+-        - asset: assets\fonts\v2woff\p326.woff
+-
+-    - family: QCF_P327
+-      fonts:
+-        - asset: assets\fonts\v2woff\p327.woff
+-
+-    - family: QCF_P328
+-      fonts:
+-        - asset: assets\fonts\v2woff\p328.woff
+-
+-    - family: QCF_P329
+-      fonts:
+-        - asset: assets\fonts\v2woff\p329.woff
+-
+-    - family: QCF_P330
+-      fonts:
+-        - asset: assets\fonts\v2woff\p330.woff
+-
+-    - family: QCF_P331
+-      fonts:
+-        - asset: assets\fonts\v2woff\p331.woff
+-
+-    - family: QCF_P332
+-      fonts:
+-        - asset: assets\fonts\v2woff\p332.woff
+-
+-    - family: QCF_P333
+-      fonts:
+-        - asset: assets\fonts\v2woff\p333.woff
+-
+-    - family: QCF_P334
+-      fonts:
+-        - asset: assets\fonts\v2woff\p334.woff
+-
+-    - family: QCF_P335
+-      fonts:
+-        - asset: assets\fonts\v2woff\p335.woff
+-
+-    - family: QCF_P336
+-      fonts:
+-        - asset: assets\fonts\v2woff\p336.woff
+-
+-    - family: QCF_P337
+-      fonts:
+-        - asset: assets\fonts\v2woff\p337.woff
+-
+-    - family: QCF_P338
+-      fonts:
+-        - asset: assets\fonts\v2woff\p338.woff
+-
+-    - family: QCF_P339
+-      fonts:
+-        - asset: assets\fonts\v2woff\p339.woff
+-
+-    - family: QCF_P340
+-      fonts:
+-        - asset: assets\fonts\v2woff\p340.woff
+-
+-    - family: QCF_P341
+-      fonts:
+-        - asset: assets\fonts\v2woff\p341.woff
+-
+-    - family: QCF_P342
+-      fonts:
+-        - asset: assets\fonts\v2woff\p342.woff
+-
+-    - family: QCF_P343
+-      fonts:
+-        - asset: assets\fonts\v2woff\p343.woff
+-
+-    - family: QCF_P344
+-      fonts:
+-        - asset: assets\fonts\v2woff\p344.woff
+-
+-    - family: QCF_P345
+-      fonts:
+-        - asset: assets\fonts\v2woff\p345.woff
+-
+-    - family: QCF_P346
+-      fonts:
+-        - asset: assets\fonts\v2woff\p346.woff
+-
+-    - family: QCF_P347
+-      fonts:
+-        - asset: assets\fonts\v2woff\p347.woff
+-
+-    - family: QCF_P348
+-      fonts:
+-        - asset: assets\fonts\v2woff\p348.woff
+-
+-    - family: QCF_P349
+-      fonts:
+-        - asset: assets\fonts\v2woff\p349.woff
+-
+-    - family: QCF_P350
+-      fonts:
+-        - asset: assets\fonts\v2woff\p350.woff
+-
+-    - family: QCF_P351
+-      fonts:
+-        - asset: assets\fonts\v2woff\p351.woff
+-
+-    - family: QCF_P352
+-      fonts:
+-        - asset: assets\fonts\v2woff\p352.woff
+-
+-    - family: QCF_P353
+-      fonts:
+-        - asset: assets\fonts\v2woff\p353.woff
+-
+-    - family: QCF_P354
+-      fonts:
+-        - asset: assets\fonts\v2woff\p354.woff
+-
+-    - family: QCF_P355
+-      fonts:
+-        - asset: assets\fonts\v2woff\p355.woff
+-
+-    - family: QCF_P356
+-      fonts:
+-        - asset: assets\fonts\v2woff\p356.woff
+-
+-    - family: QCF_P357
+-      fonts:
+-        - asset: assets\fonts\v2woff\p357.woff
+-
+-    - family: QCF_P358
+-      fonts:
+-        - asset: assets\fonts\v2woff\p358.woff
+-
+-    - family: QCF_P359
+-      fonts:
+-        - asset: assets\fonts\v2woff\p359.woff
+-
+-    - family: QCF_P360
+-      fonts:
+-        - asset: assets\fonts\v2woff\p360.woff
+-
+-    - family: QCF_P361
+-      fonts:
+-        - asset: assets\fonts\v2woff\p361.woff
+-
+-    - family: QCF_P362
+-      fonts:
+-        - asset: assets\fonts\v2woff\p362.woff
+-
+-    - family: QCF_P363
+-      fonts:
+-        - asset: assets\fonts\v2woff\p363.woff
+-
+-    - family: QCF_P364
+-      fonts:
+-        - asset: assets\fonts\v2woff\p364.woff
+-
+-    - family: QCF_P365
+-      fonts:
+-        - asset: assets\fonts\v2woff\p365.woff
+-
+-    - family: QCF_P366
+-      fonts:
+-        - asset: assets\fonts\v2woff\p366.woff
+-
+-    - family: QCF_P367
+-      fonts:
+-        - asset: assets\fonts\v2woff\p367.woff
+-
+-    - family: QCF_P368
+-      fonts:
+-        - asset: assets\fonts\v2woff\p368.woff
+-
+-    - family: QCF_P369
+-      fonts:
+-        - asset: assets\fonts\v2woff\p369.woff
+-
+-    - family: QCF_P370
+-      fonts:
+-        - asset: assets\fonts\v2woff\p370.woff
+-
+-    - family: QCF_P371
+-      fonts:
+-        - asset: assets\fonts\v2woff\p371.woff
+-
+-    - family: QCF_P372
+-      fonts:
+-        - asset: assets\fonts\v2woff\p372.woff
+-
+-    - family: QCF_P373
+-      fonts:
+-        - asset: assets\fonts\v2woff\p373.woff
+-
+-    - family: QCF_P374
+-      fonts:
+-        - asset: assets\fonts\v2woff\p374.woff
+-
+-    - family: QCF_P375
+-      fonts:
+-        - asset: assets\fonts\v2woff\p375.woff
+-
+-    - family: QCF_P376
+-      fonts:
+-        - asset: assets\fonts\v2woff\p376.woff
+-
+-    - family: QCF_P377
+-      fonts:
+-        - asset: assets\fonts\v2woff\p377.woff
+-
+-    - family: QCF_P378
+-      fonts:
+-        - asset: assets\fonts\v2woff\p378.woff
+-
+-    - family: QCF_P379
+-      fonts:
+-        - asset: assets\fonts\v2woff\p379.woff
+-
+-    - family: QCF_P380
+-      fonts:
+-        - asset: assets\fonts\v2woff\p380.woff
+-
+-    - family: QCF_P381
+-      fonts:
+-        - asset: assets\fonts\v2woff\p381.woff
+-
+-    - family: QCF_P382
+-      fonts:
+-        - asset: assets\fonts\v2woff\p382.woff
+-
+-    - family: QCF_P383
+-      fonts:
+-        - asset: assets\fonts\v2woff\p383.woff
+-
+-    - family: QCF_P384
+-      fonts:
+-        - asset: assets\fonts\v2woff\p384.woff
+-
+-    - family: QCF_P385
+-      fonts:
+-        - asset: assets\fonts\v2woff\p385.woff
+-
+-    - family: QCF_P386
+-      fonts:
+-        - asset: assets\fonts\v2woff\p386.woff
+-
+-    - family: QCF_P387
+-      fonts:
+-        - asset: assets\fonts\v2woff\p387.woff
+-
+-    - family: QCF_P388
+-      fonts:
+-        - asset: assets\fonts\v2woff\p388.woff
+-
+-    - family: QCF_P389
+-      fonts:
+-        - asset: assets\fonts\v2woff\p389.woff
+-
+-    - family: QCF_P390
+-      fonts:
+-        - asset: assets\fonts\v2woff\p390.woff
+-
+-    - family: QCF_P391
+-      fonts:
+-        - asset: assets\fonts\v2woff\p391.woff
+-
+-    - family: QCF_P392
+-      fonts:
+-        - asset: assets\fonts\v2woff\p392.woff
+-
+-    - family: QCF_P393
+-      fonts:
+-        - asset: assets\fonts\v2woff\p393.woff
+-
+-    - family: QCF_P394
+-      fonts:
+-        - asset: assets\fonts\v2woff\p394.woff
+-
+-    - family: QCF_P395
+-      fonts:
+-        - asset: assets\fonts\v2woff\p395.woff
+-
+-    - family: QCF_P396
+-      fonts:
+-        - asset: assets\fonts\v2woff\p396.woff
+-
+-    - family: QCF_P397
+-      fonts:
+-        - asset: assets\fonts\v2woff\p397.woff
+-
+-    - family: QCF_P398
+-      fonts:
+-        - asset: assets\fonts\v2woff\p398.woff
+-
+-    - family: QCF_P399
+-      fonts:
+-        - asset: assets\fonts\v2woff\p399.woff
+-
+-    - family: QCF_P400
+-      fonts:
+-        - asset: assets\fonts\v2woff\p400.woff
+-
+-    - family: QCF_P401
+-      fonts:
+-        - asset: assets\fonts\v2woff\p401.woff
+-
+-    - family: QCF_P402
+-      fonts:
+-        - asset: assets\fonts\v2woff\p402.woff
+-
+-    - family: QCF_P403
+-      fonts:
+-        - asset: assets\fonts\v2woff\p403.woff
+-
+-    - family: QCF_P404
+-      fonts:
+-        - asset: assets\fonts\v2woff\p404.woff
+-
+-    - family: QCF_P405
+-      fonts:
+-        - asset: assets\fonts\v2woff\p405.woff
+-
+-    - family: QCF_P406
+-      fonts:
+-        - asset: assets\fonts\v2woff\p406.woff
+-
+-    - family: QCF_P407
+-      fonts:
+-        - asset: assets\fonts\v2woff\p407.woff
+-
+-    - family: QCF_P408
+-      fonts:
+-        - asset: assets\fonts\v2woff\p408.woff
+-
+-    - family: QCF_P409
+-      fonts:
+-        - asset: assets\fonts\v2woff\p409.woff
+-
+-    - family: QCF_P410
+-      fonts:
+-        - asset: assets\fonts\v2woff\p410.woff
+-
+-    - family: QCF_P411
+-      fonts:
+-        - asset: assets\fonts\v2woff\p411.woff
+-
+-    - family: QCF_P412
+-      fonts:
+-        - asset: assets\fonts\v2woff\p412.woff
+-
+-    - family: QCF_P413
+-      fonts:
+-        - asset: assets\fonts\v2woff\p413.woff
+-
+-    - family: QCF_P414
+-      fonts:
+-        - asset: assets\fonts\v2woff\p414.woff
+-
+-    - family: QCF_P415
+-      fonts:
+-        - asset: assets\fonts\v2woff\p415.woff
+-
+-    - family: QCF_P416
+-      fonts:
+-        - asset: assets\fonts\v2woff\p416.woff
+-
+-    - family: QCF_P417
+-      fonts:
+-        - asset: assets\fonts\v2woff\p417.woff
+-
+-    - family: QCF_P418
+-      fonts:
+-        - asset: assets\fonts\v2woff\p418.woff
+-
+-    - family: QCF_P419
+-      fonts:
+-        - asset: assets\fonts\v2woff\p419.woff
+-
+-    - family: QCF_P420
+-      fonts:
+-        - asset: assets\fonts\v2woff\p420.woff
+-
+-    - family: QCF_P421
+-      fonts:
+-        - asset: assets\fonts\v2woff\p421.woff
+-
+-    - family: QCF_P422
+-      fonts:
+-        - asset: assets\fonts\v2woff\p422.woff
+-
+-    - family: QCF_P423
+-      fonts:
+-        - asset: assets\fonts\v2woff\p423.woff
+-
+-    - family: QCF_P424
+-      fonts:
+-        - asset: assets\fonts\v2woff\p424.woff
+-
+-    - family: QCF_P425
+-      fonts:
+-        - asset: assets\fonts\v2woff\p425.woff
+-
+-    - family: QCF_P426
+-      fonts:
+-        - asset: assets\fonts\v2woff\p426.woff
+-
+-    - family: QCF_P427
+-      fonts:
+-        - asset: assets\fonts\v2woff\p427.woff
+-
+-    - family: QCF_P428
+-      fonts:
+-        - asset: assets\fonts\v2woff\p428.woff
+-
+-    - family: QCF_P429
+-      fonts:
+-        - asset: assets\fonts\v2woff\p429.woff
+-
+-    - family: QCF_P430
+-      fonts:
+-        - asset: assets\fonts\v2woff\p430.woff
+-
+-    - family: QCF_P431
+-      fonts:
+-        - asset: assets\fonts\v2woff\p431.woff
+-
+-    - family: QCF_P432
+-      fonts:
+-        - asset: assets\fonts\v2woff\p432.woff
+-
+-    - family: QCF_P433
+-      fonts:
+-        - asset: assets\fonts\v2woff\p433.woff
+-
+-    - family: QCF_P434
+-      fonts:
+-        - asset: assets\fonts\v2woff\p434.woff
+-
+-    - family: QCF_P435
+-      fonts:
+-        - asset: assets\fonts\v2woff\p435.woff
+-
+-    - family: QCF_P436
+-      fonts:
+-        - asset: assets\fonts\v2woff\p436.woff
+-
+-    - family: QCF_P437
+-      fonts:
+-        - asset: assets\fonts\v2woff\p437.woff
+-
+-    - family: QCF_P438
+-      fonts:
+-        - asset: assets\fonts\v2woff\p438.woff
+-
+-    - family: QCF_P439
+-      fonts:
+-        - asset: assets\fonts\v2woff\p439.woff
+-
+-    - family: QCF_P440
+-      fonts:
+-        - asset: assets\fonts\v2woff\p440.woff
+-
+-    - family: QCF_P441
+-      fonts:
+-        - asset: assets\fonts\v2woff\p441.woff
+-
+-    - family: QCF_P442
+-      fonts:
+-        - asset: assets\fonts\v2woff\p442.woff
+-
+-    - family: QCF_P443
+-      fonts:
+-        - asset: assets\fonts\v2woff\p443.woff
+-
+-    - family: QCF_P444
+-      fonts:
+-        - asset: assets\fonts\v2woff\p444.woff
+-
+-    - family: QCF_P445
+-      fonts:
+-        - asset: assets\fonts\v2woff\p445.woff
+-
+-    - family: QCF_P446
+-      fonts:
+-        - asset: assets\fonts\v2woff\p446.woff
+-
+-    - family: QCF_P447
+-      fonts:
+-        - asset: assets\fonts\v2woff\p447.woff
+-
+-    - family: QCF_P448
+-      fonts:
+-        - asset: assets\fonts\v2woff\p448.woff
+-
+-    - family: QCF_P449
+-      fonts:
+-        - asset: assets\fonts\v2woff\p449.woff
+-
+-    - family: QCF_P450
+-      fonts:
+-        - asset: assets\fonts\v2woff\p450.woff
+-
+-    - family: QCF_P451
+-      fonts:
+-        - asset: assets\fonts\v2woff\p451.woff
+-
+-    - family: QCF_P452
+-      fonts:
+-        - asset: assets\fonts\v2woff\p452.woff
+-
+-    - family: QCF_P453
+-      fonts:
+-        - asset: assets\fonts\v2woff\p453.woff
+-
+-    - family: QCF_P454
+-      fonts:
+-        - asset: assets\fonts\v2woff\p454.woff
+-
+-    - family: QCF_P455
+-      fonts:
+-        - asset: assets\fonts\v2woff\p455.woff
+-
+-    - family: QCF_P456
+-      fonts:
+-        - asset: assets\fonts\v2woff\p456.woff
+-
+-    - family: QCF_P457
+-      fonts:
+-        - asset: assets\fonts\v2woff\p457.woff
+-
+-    - family: QCF_P458
+-      fonts:
+-        - asset: assets\fonts\v2woff\p458.woff
+-
+-    - family: QCF_P459
+-      fonts:
+-        - asset: assets\fonts\v2woff\p459.woff
+-
+-    - family: QCF_P460
+-      fonts:
+-        - asset: assets\fonts\v2woff\p460.woff
+-
+-    - family: QCF_P461
+-      fonts:
+-        - asset: assets\fonts\v2woff\p461.woff
+-
+-    - family: QCF_P462
+-      fonts:
+-        - asset: assets\fonts\v2woff\p462.woff
+-
+-    - family: QCF_P463
+-      fonts:
+-        - asset: assets\fonts\v2woff\p463.woff
+-
+-    - family: QCF_P464
+-      fonts:
+-        - asset: assets\fonts\v2woff\p464.woff
+-
+-    - family: QCF_P465
+-      fonts:
+-        - asset: assets\fonts\v2woff\p465.woff
+-
+-    - family: QCF_P466
+-      fonts:
+-        - asset: assets\fonts\v2woff\p466.woff
+-
+-    - family: QCF_P467
+-      fonts:
+-        - asset: assets\fonts\v2woff\p467.woff
+-
+-    - family: QCF_P468
+-      fonts:
+-        - asset: assets\fonts\v2woff\p468.woff
+-
+-    - family: QCF_P469
+-      fonts:
+-        - asset: assets\fonts\v2woff\p469.woff
+-
+-    - family: QCF_P470
+-      fonts:
+-        - asset: assets\fonts\v2woff\p470.woff
+-
+-    - family: QCF_P471
+-      fonts:
+-        - asset: assets\fonts\v2woff\p471.woff
+-
+-    - family: QCF_P472
+-      fonts:
+-        - asset: assets\fonts\v2woff\p472.woff
+-
+-    - family: QCF_P473
+-      fonts:
+-        - asset: assets\fonts\v2woff\p473.woff
+-
+-    - family: QCF_P474
+-      fonts:
+-        - asset: assets\fonts\v2woff\p474.woff
+-
+-    - family: QCF_P475
+-      fonts:
+-        - asset: assets\fonts\v2woff\p475.woff
+-
+-    - family: QCF_P476
+-      fonts:
+-        - asset: assets\fonts\v2woff\p476.woff
+-
+-    - family: QCF_P477
+-      fonts:
+-        - asset: assets\fonts\v2woff\p477.woff
+-
+-    - family: QCF_P478
+-      fonts:
+-        - asset: assets\fonts\v2woff\p478.woff
+-
+-    - family: QCF_P479
+-      fonts:
+-        - asset: assets\fonts\v2woff\p479.woff
+-
+-    - family: QCF_P480
+-      fonts:
+-        - asset: assets\fonts\v2woff\p480.woff
+-
+-    - family: QCF_P481
+-      fonts:
+-        - asset: assets\fonts\v2woff\p481.woff
+-
+-    - family: QCF_P482
+-      fonts:
+-        - asset: assets\fonts\v2woff\p482.woff
+-
+-    - family: QCF_P483
+-      fonts:
+-        - asset: assets\fonts\v2woff\p483.woff
+-
+-    - family: QCF_P484
+-      fonts:
+-        - asset: assets\fonts\v2woff\p484.woff
+-
+-    - family: QCF_P485
+-      fonts:
+-        - asset: assets\fonts\v2woff\p485.woff
+-
+-    - family: QCF_P486
+-      fonts:
+-        - asset: assets\fonts\v2woff\p486.woff
+-
+-    - family: QCF_P487
+-      fonts:
+-        - asset: assets\fonts\v2woff\p487.woff
+-
+-    - family: QCF_P488
+-      fonts:
+-        - asset: assets\fonts\v2woff\p488.woff
+-
+-    - family: QCF_P489
+-      fonts:
+-        - asset: assets\fonts\v2woff\p489.woff
+-
+-    - family: QCF_P490
+-      fonts:
+-        - asset: assets\fonts\v2woff\p490.woff
+-
+-    - family: QCF_P491
+-      fonts:
+-        - asset: assets\fonts\v2woff\p491.woff
+-
+-    - family: QCF_P492
+-      fonts:
+-        - asset: assets\fonts\v2woff\p492.woff
+-
+-    - family: QCF_P493
+-      fonts:
+-        - asset: assets\fonts\v2woff\p493.woff
+-
+-    - family: QCF_P494
+-      fonts:
+-        - asset: assets\fonts\v2woff\p494.woff
+-
+-    - family: QCF_P495
+-      fonts:
+-        - asset: assets\fonts\v2woff\p495.woff
+-
+-    - family: QCF_P496
+-      fonts:
+-        - asset: assets\fonts\v2woff\p496.woff
+-
+-    - family: QCF_P497
+-      fonts:
+-        - asset: assets\fonts\v2woff\p497.woff
+-
+-    - family: QCF_P498
+-      fonts:
+-        - asset: assets\fonts\v2woff\p498.woff
+-
+-    - family: QCF_P499
+-      fonts:
+-        - asset: assets\fonts\v2woff\p499.woff
+-
+-    - family: QCF_P500
+-      fonts:
+-        - asset: assets\fonts\v2woff\p500.woff
+-
+-    - family: QCF_P501
+-      fonts:
+-        - asset: assets\fonts\v2woff\p501.woff
+-
+-    - family: QCF_P502
+-      fonts:
+-        - asset: assets\fonts\v2woff\p502.woff
+-
+-    - family: QCF_P503
+-      fonts:
+-        - asset: assets\fonts\v2woff\p503.woff
+-
+-    - family: QCF_P504
+-      fonts:
+-        - asset: assets\fonts\v2woff\p504.woff
+-
+-    - family: QCF_P505
+-      fonts:
+-        - asset: assets\fonts\v2woff\p505.woff
+-
+-    - family: QCF_P506
+-      fonts:
+-        - asset: assets\fonts\v2woff\p506.woff
+-
+-    - family: QCF_P507
+-      fonts:
+-        - asset: assets\fonts\v2woff\p507.woff
+-
+-    - family: QCF_P508
+-      fonts:
+-        - asset: assets\fonts\v2woff\p508.woff
+-
+-    - family: QCF_P509
+-      fonts:
+-        - asset: assets\fonts\v2woff\p509.woff
+-
+-    - family: QCF_P510
+-      fonts:
+-        - asset: assets\fonts\v2woff\p510.woff
+-
+-    - family: QCF_P511
+-      fonts:
+-        - asset: assets\fonts\v2woff\p511.woff
+-
+-    - family: QCF_P512
+-      fonts:
+-        - asset: assets\fonts\v2woff\p512.woff
+-
+-    - family: QCF_P513
+-      fonts:
+-        - asset: assets\fonts\v2woff\p513.woff
+-
+-    - family: QCF_P514
+-      fonts:
+-        - asset: assets\fonts\v2woff\p514.woff
+-
+-    - family: QCF_P515
+-      fonts:
+-        - asset: assets\fonts\v2woff\p515.woff
+-
+-    - family: QCF_P516
+-      fonts:
+-        - asset: assets\fonts\v2woff\p516.woff
+-
+-    - family: QCF_P517
+-      fonts:
+-        - asset: assets\fonts\v2woff\p517.woff
+-
+-    - family: QCF_P518
+-      fonts:
+-        - asset: assets\fonts\v2woff\p518.woff
+-
+-    - family: QCF_P519
+-      fonts:
+-        - asset: assets\fonts\v2woff\p519.woff
+-
+-    - family: QCF_P520
+-      fonts:
+-        - asset: assets\fonts\v2woff\p520.woff
+-
+-    - family: QCF_P521
+-      fonts:
+-        - asset: assets\fonts\v2woff\p521.woff
+-
+-    - family: QCF_P522
+-      fonts:
+-        - asset: assets\fonts\v2woff\p522.woff
+-
+-    - family: QCF_P523
+-      fonts:
+-        - asset: assets\fonts\v2woff\p523.woff
+-
+-    - family: QCF_P524
+-      fonts:
+-        - asset: assets\fonts\v2woff\p524.woff
+-
+-    - family: QCF_P525
+-      fonts:
+-        - asset: assets\fonts\v2woff\p525.woff
+-
+-    - family: QCF_P526
+-      fonts:
+-        - asset: assets\fonts\v2woff\p526.woff
+-
+-    - family: QCF_P527
+-      fonts:
+-        - asset: assets\fonts\v2woff\p527.woff
+-
+-    - family: QCF_P528
+-      fonts:
+-        - asset: assets\fonts\v2woff\p528.woff
+-
+-    - family: QCF_P529
+-      fonts:
+-        - asset: assets\fonts\v2woff\p529.woff
+-
+-    - family: QCF_P530
+-      fonts:
+-        - asset: assets\fonts\v2woff\p530.woff
+-
+-    - family: QCF_P531
+-      fonts:
+-        - asset: assets\fonts\v2woff\p531.woff
+-
+-    - family: QCF_P532
+-      fonts:
+-        - asset: assets\fonts\v2woff\p532.woff
+-
+-    - family: QCF_P533
+-      fonts:
+-        - asset: assets\fonts\v2woff\p533.woff
+-
+-    - family: QCF_P534
+-      fonts:
+-        - asset: assets\fonts\v2woff\p534.woff
+-
+-    - family: QCF_P535
+-      fonts:
+-        - asset: assets\fonts\v2woff\p535.woff
+-
+-    - family: QCF_P536
+-      fonts:
+-        - asset: assets\fonts\v2woff\p536.woff
+-
+-    - family: QCF_P537
+-      fonts:
+-        - asset: assets\fonts\v2woff\p537.woff
+-
+-    - family: QCF_P538
+-      fonts:
+-        - asset: assets\fonts\v2woff\p538.woff
+-
+-    - family: QCF_P539
+-      fonts:
+-        - asset: assets\fonts\v2woff\p539.woff
+-
+-    - family: QCF_P540
+-      fonts:
+-        - asset: assets\fonts\v2woff\p540.woff
+-
+-    - family: QCF_P541
+-      fonts:
+-        - asset: assets\fonts\v2woff\p541.woff
+-
+-    - family: QCF_P542
+-      fonts:
+-        - asset: assets\fonts\v2woff\p542.woff
+-
+-    - family: QCF_P543
+-      fonts:
+-        - asset: assets\fonts\v2woff\p543.woff
+-
+-    - family: QCF_P544
+-      fonts:
+-        - asset: assets\fonts\v2woff\p544.woff
+-
+-    - family: QCF_P545
+-      fonts:
+-        - asset: assets\fonts\v2woff\p545.woff
+-
+-    - family: QCF_P546
+-      fonts:
+-        - asset: assets\fonts\v2woff\p546.woff
+-
+-    - family: QCF_P547
+-      fonts:
+-        - asset: assets\fonts\v2woff\p547.woff
+-
+-    - family: QCF_P548
+-      fonts:
+-        - asset: assets\fonts\v2woff\p548.woff
+-
+-    - family: QCF_P549
+-      fonts:
+-        - asset: assets\fonts\v2woff\p549.woff
+-
+-    - family: QCF_P550
+-      fonts:
+-        - asset: assets\fonts\v2woff\p550.woff
+-
+-    - family: QCF_P551
+-      fonts:
+-        - asset: assets\fonts\v2woff\p551.woff
+-
+-    - family: QCF_P552
+-      fonts:
+-        - asset: assets\fonts\v2woff\p552.woff
+-
+-    - family: QCF_P553
+-      fonts:
+-        - asset: assets\fonts\v2woff\p553.woff
+-
+-    - family: QCF_P554
+-      fonts:
+-        - asset: assets\fonts\v2woff\p554.woff
+-
+-    - family: QCF_P555
+-      fonts:
+-        - asset: assets\fonts\v2woff\p555.woff
+-
+-    - family: QCF_P556
+-      fonts:
+-        - asset: assets\fonts\v2woff\p556.woff
+-
+-    - family: QCF_P557
+-      fonts:
+-        - asset: assets\fonts\v2woff\p557.woff
+-
+-    - family: QCF_P558
+-      fonts:
+-        - asset: assets\fonts\v2woff\p558.woff
+-
+-    - family: QCF_P559
+-      fonts:
+-        - asset: assets\fonts\v2woff\p559.woff
+-
+-    - family: QCF_P560
+-      fonts:
+-        - asset: assets\fonts\v2woff\p560.woff
+-
+-    - family: QCF_P561
+-      fonts:
+-        - asset: assets\fonts\v2woff\p561.woff
+-
+-    - family: QCF_P562
+-      fonts:
+-        - asset: assets\fonts\v2woff\p562.woff
+-
+-    - family: QCF_P563
+-      fonts:
+-        - asset: assets\fonts\v2woff\p563.woff
+-
+-    - family: QCF_P564
+-      fonts:
+-        - asset: assets\fonts\v2woff\p564.woff
+-
+-    - family: QCF_P565
+-      fonts:
+-        - asset: assets\fonts\v2woff\p565.woff
+-
+-    - family: QCF_P566
+-      fonts:
+-        - asset: assets\fonts\v2woff\p566.woff
+-
+-    - family: QCF_P567
+-      fonts:
+-        - asset: assets\fonts\v2woff\p567.woff
+-
+-    - family: QCF_P568
+-      fonts:
+-        - asset: assets\fonts\v2woff\p568.woff
+-
+-    - family: QCF_P569
+-      fonts:
+-        - asset: assets\fonts\v2woff\p569.woff
+-
+-    - family: QCF_P570
+-      fonts:
+-        - asset: assets\fonts\v2woff\p570.woff
+-
+-    - family: QCF_P571
+-      fonts:
+-        - asset: assets\fonts\v2woff\p571.woff
+-
+-    - family: QCF_P572
+-      fonts:
+-        - asset: assets\fonts\v2woff\p572.woff
+-
+-    - family: QCF_P573
+-      fonts:
+-        - asset: assets\fonts\v2woff\p573.woff
+-
+-    - family: QCF_P574
+-      fonts:
+-        - asset: assets\fonts\v2woff\p574.woff
+-
+-    - family: QCF_P575
+-      fonts:
+-        - asset: assets\fonts\v2woff\p575.woff
+-
+-    - family: QCF_P576
+-      fonts:
+-        - asset: assets\fonts\v2woff\p576.woff
+-
+-    - family: QCF_P577
+-      fonts:
+-        - asset: assets\fonts\v2woff\p577.woff
+-
+-    - family: QCF_P578
+-      fonts:
+-        - asset: assets\fonts\v2woff\p578.woff
+-
+-    - family: QCF_P579
+-      fonts:
+-        - asset: assets\fonts\v2woff\p579.woff
+-
+-    - family: QCF_P580
+-      fonts:
+-        - asset: assets\fonts\v2woff\p580.woff
+-
+-    - family: QCF_P581
+-      fonts:
+-        - asset: assets\fonts\v2woff\p581.woff
+-
+-    - family: QCF_P582
+-      fonts:
+-        - asset: assets\fonts\v2woff\p582.woff
+-
+-    - family: QCF_P583
+-      fonts:
+-        - asset: assets\fonts\v2woff\p583.woff
+-
+-    - family: QCF_P584
+-      fonts:
+-        - asset: assets\fonts\v2woff\p584.woff
+-
+-    - family: QCF_P585
+-      fonts:
+-        - asset: assets\fonts\v2woff\p585.woff
+-
+-    - family: QCF_P586
+-      fonts:
+-        - asset: assets\fonts\v2woff\p586.woff
+-
+-    - family: QCF_P587
+-      fonts:
+-        - asset: assets\fonts\v2woff\p587.woff
+-
+-    - family: QCF_P588
+-      fonts:
+-        - asset: assets\fonts\v2woff\p588.woff
+-
+-    - family: QCF_P589
+-      fonts:
+-        - asset: assets\fonts\v2woff\p589.woff
+-
+-    - family: QCF_P590
+-      fonts:
+-        - asset: assets\fonts\v2woff\p590.woff
+-
+-    - family: QCF_P591
+-      fonts:
+-        - asset: assets\fonts\v2woff\p591.woff
+-
+-    - family: QCF_P592
+-      fonts:
+-        - asset: assets\fonts\v2woff\p592.woff
+-
+-    - family: QCF_P593
+-      fonts:
+-        - asset: assets\fonts\v2woff\p593.woff
+-
+-    - family: QCF_P594
+-      fonts:
+-        - asset: assets\fonts\v2woff\p594.woff
+-
+-    - family: QCF_P595
+-      fonts:
+-        - asset: assets\fonts\v2woff\p595.woff
+-
+-    - family: QCF_P596
+-      fonts:
+-        - asset: assets\fonts\v2woff\p596.woff
+-
+-    - family: QCF_P597
+-      fonts:
+-        - asset: assets\fonts\v2woff\p597.woff
+-
+-    - family: QCF_P598
+-      fonts:
+-        - asset: assets\fonts\v2woff\p598.woff
+-
+-    - family: QCF_P599
+-      fonts:
+-        - asset: assets\fonts\v2woff\p599.woff
+-
+-    - family: QCF_P600
+-      fonts:
+-        - asset: assets\fonts\v2woff\p600.woff
+-
+-    - family: QCF_P601
+-      fonts:
+-        - asset: assets\fonts\v2woff\p601.woff
+-
+-    - family: QCF_P602
+-      fonts:
+-        - asset: assets\fonts\v2woff\p602.woff
+-
+-    - family: QCF_P603
+-      fonts:
+-        - asset: assets\fonts\v2woff\p603.woff
+-
+-    - family: QCF_P604
+-      fonts:
+-        - asset: assets\fonts\v2woff\p604.woff
+diff --git a/test/ayah_download_worker_test.dart b/test/ayah_download_worker_test.dart
+new file mode 100644
+index 0000000..094dadb
+--- /dev/null
++++ b/test/ayah_download_worker_test.dart
+@@ -0,0 +1,134 @@
++// Temporary verification of the download worker. Not part of the app.
++import 'dart:io';
++
++import 'package:flutter_test/flutter_test.dart';
++import 'package:curasat_eljana/services/ayah_download_worker.dart';
++
++Future<HttpServer> serve({Set<String> fail = const {}}) async {
++  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
++  server.listen((request) async {
++    final name = request.uri.pathSegments.last;
++    await Future<void>.delayed(const Duration(milliseconds: 40));
++    if (fail.contains(name)) {
++      request.response.statusCode = 500;
++      await request.response.close();
++      return;
++    }
++    request.response.add(List<int>.filled(4096, 7));
++    await request.response.close();
++  });
++  return server;
++}
++
++void main() {
++  test('downloads, skips existing files, pauses and resumes', () async {
++    final server = await serve();
++    final dir = await Directory.systemTemp.createTemp('ayah_test');
++    final base = 'http://127.0.0.1:${server.port}/';
++
++    final worker = AyahDownloadWorker(
++      baseUrl: base,
++      cacheDirPath: dir.path,
++      surahs: List<int>.filled(5, 1),
++      ayahs: [1, 2, 3, 4, 5],
++    );
++
++    var paused = false;
++    var pausedAt = -1;
++    final progressSeen = <int>[];
++    final done = worker.start(
++      onProgress: (p) {
++        progressSeen.add(p.done);
++        if (!paused && p.done >= 1) {
++          paused = true;
++          pausedAt = p.done;
++          worker.pause();
++          Future<void>.delayed(const Duration(milliseconds: 500), () {
++            expect(
++              progressSeen.last,
++              pausedAt,
++              reason: 'pausing must stop fetching new items',
++            );
++            worker.resume();
++          });
++        }
++      },
++    );
++    final result = await done;
++    expect(result.cancelled, isFalse);
++    expect(result.downloaded, 5);
++    expect(result.failed, 0);
++    expect(progressSeen.length, lessThan(6));
++    for (var i = 1; i <= 5; i++) {
++      expect(
++        await File('${dir.path}/00100$i.mp3').exists(),
++        isTrue,
++        reason: 'ayah $i should be on disk',
++      );
++    }
++
++    // Second pass: nothing should be fetched again.
++    final again = AyahDownloadWorker(
++      baseUrl: base,
++      cacheDirPath: dir.path,
++      surahs: List<int>.filled(5, 1),
++      ayahs: [1, 2, 3, 4, 5],
++    );
++    final second = await again.start(onProgress: (_) {});
++    expect(second.downloaded, 0);
++    expect(second.skipped, 5);
++
++    await server.close(force: true);
++    await dir.delete(recursive: true);
++  });
++
++  test('a failing ayah does not abort the batch', () async {
++    final server = await serve(fail: {'001003.mp3'});
++    final dir = await Directory.systemTemp.createTemp('ayah_fail');
++    final worker = AyahDownloadWorker(
++      baseUrl: 'http://127.0.0.1:${server.port}/',
++      cacheDirPath: dir.path,
++      surahs: List<int>.filled(4, 1),
++      ayahs: [1, 2, 3, 4],
++    );
++    final result = await worker.start(onProgress: (_) {});
++    expect(result.downloaded, 3);
++    expect(result.failed, 1);
++    expect(result.firstError, contains('001003.mp3'));
++    expect(result.available, 3);
++    expect(await File('${dir.path}/001003.mp3').exists(), isFalse);
++    await server.close(force: true);
++    await dir.delete(recursive: true);
++  });
++
++  test('cancel stops the batch and keeps finished files', () async {
++    final server = await serve();
++    final dir = await Directory.systemTemp.createTemp('ayah_cancel');
++    final worker = AyahDownloadWorker(
++      baseUrl: 'http://127.0.0.1:${server.port}/',
++      cacheDirPath: dir.path,
++      surahs: List<int>.filled(8, 1),
++      ayahs: [1, 2, 3, 4, 5, 6, 7, 8],
++    );
++    var cancelled = false;
++    final result = await worker.start(
++      onProgress: (p) {
++        if (!cancelled && p.done >= 2) {
++          cancelled = true;
++          worker.cancel();
++        }
++      },
++    );
++    expect(result.cancelled, isTrue);
++    expect(result.done, lessThan(8));
++    final files = dir.listSync().whereType<File>().toList();
++    expect(files, isNotEmpty);
++    expect(
++      files.where((f) => f.path.endsWith('.part')),
++      isEmpty,
++      reason: 'no half written file should be left behind',
++    );
++    await server.close(force: true);
++    await dir.delete(recursive: true);
++  });
++}
+diff --git a/test/mushaf_page_ink_test.dart b/test/mushaf_page_ink_test.dart
+new file mode 100644
+index 0000000..1cd9676
+--- /dev/null
++++ b/test/mushaf_page_ink_test.dart
+@@ -0,0 +1,56 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:qcf_quran_plus/qcf_quran_plus.dart';
++
++import 'package:curasat_eljana/theme/mushaf_page_palette.dart';
++
++void main() {
++  group('mushaf page palette', () {
++    test('light theme is a cream page with dark ink', () {
++      const palette = MushafPagePalette.light;
++      expect(palette.isDark, isFalse);
++      expect(
++        palette.surface.computeLuminance(),
++        greaterThan(palette.ink.computeLuminance()),
++      );
++    });
++
++    test('dark theme flips the page and the ink together', () {
++      const palette = MushafPagePalette.dark;
++      expect(palette.isDark, isTrue);
++      expect(
++        palette.surface.computeLuminance(),
++        lessThan(palette.ink.computeLuminance()),
++      );
++    });
++
++    test('every palette keeps ink readable against its own surface', () {
++      for (final palette in [MushafPagePalette.light, MushafPagePalette.dark]) {
++        final gap = (palette.surface.computeLuminance() -
++                palette.ink.computeLuminance())
++            .abs();
++        expect(
++          gap,
++          greaterThan(0.4),
++          reason: 'ink ${palette.ink} on surface ${palette.surface}',
++        );
++      }
++    });
++
++    test('the package derives the same dark/light decision from the surface', () {
++      // The mushaf painter picks its glyph colour from the surface it is given.
++      // If these ever disagree, the page is drawn with the wrong ink.
++      for (final palette in [MushafPagePalette.light, MushafPagePalette.dark]) {
++        expect(QuranPageView.pageIsDarkFor(palette.surface), palette.isDark);
++        // The glyph filter is black or white; the app's ink is the theme's
++        // counterpart. They must at least be on the same side: both light on a
++        // dark page, both dark on a light page.
++        expect(
++          QuranPageView.pageInkFor(palette.surface).computeLuminance() > 0.5,
++          palette.ink.computeLuminance() > 0.5,
++          reason: 'glyph ink and page ink disagree for ${palette.surface}',
++        );
++      }
++    });
++  });
++}

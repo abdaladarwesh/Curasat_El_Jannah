@@ -9,7 +9,15 @@ class SurahHeaderWidget extends StatelessWidget {
   /// The index of the Surah (1-114).
   final int suraNumber;
 
-  const SurahHeaderWidget({super.key, required this.suraNumber});
+  /// Ink for the surah name. The header sits on the mushaf page, so this comes
+  /// from the page surface, never from the app theme.
+  final Color inkColor;
+
+  const SurahHeaderWidget({
+    super.key,
+    required this.suraNumber,
+    this.inkColor = const Color(0xFF1B1C1A),
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -46,7 +54,7 @@ class SurahHeaderWidget extends StatelessWidget {
                   text: "$suraNumber",
                   style: QuranTextStyles.surahHeaderStyle(
                     fontSize: dynamicFontSize,
-                    color: Theme.of(context).textTheme.bodyLarge?.color,
+                    color: inkColor,
                   ),
                 ),
               ),

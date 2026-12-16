@@ -35,6 +35,8 @@ class QuranPageView extends StatelessWidget {
   surahHeaderBuilder;
   final Widget Function(BuildContext context, int surahNumber)?
   basmallahBuilder;
+  /// Legacy flag. The page paints its own surface, so its ink is derived from
+  /// that surface (see [pageIsDarkFor]) instead of following the app theme.
   final bool isDarkMode;
   final TextStyle? ayahStyle;
   final Color? pageBackgroundColor;
@@ -69,13 +71,30 @@ class QuranPageView extends StatelessWidget {
     return processor.staticPages;
   }
 
+  /// Whether a page surface is dark, and so needs light ink.
+  ///
+  /// This is the single source of truth for page ink. Deriving it from the
+  /// surface rather than from the app theme is what stops a cream page from
+  /// being painted with dark-theme (light) ink, which makes the text vanish.
+  static bool pageIsDarkFor(Color background) =>
+      background.computeLuminance() < 0.5;
+
+  /// The ink colour for text painted directly on [background].
+  static Color pageInkFor(Color background) =>
+      pageIsDarkFor(background) ? Colors.white : const Color(0xFF1B1C1A);
+
   @override
   Widget build(BuildContext context) {
+    final Color pageSurface =
+        pageBackgroundColor ?? Theme.of(context).colorScheme.surface;
+    final bool pageIsDark = pageIsDarkFor(pageSurface);
+    final Color pageInk = pageInkFor(pageSurface);
+
     // Force Right-to-Left (RTL) text direction for Arabic
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Container(
-        color: pageBackgroundColor ?? Colors.transparent,
+        color: pageSurface,
         child: PageView.builder(
           allowImplicitScrolling:
               false, // Pre-render adjacent pages for smoother scrolling
@@ -111,7 +130,8 @@ class QuranPageView extends StatelessWidget {
                     surahHeaderBuilder: surahHeaderBuilder,
                     basmallahBuilder: basmallahBuilder,
                     ayahStyle: ayahStyle,
-                    isDark: isDarkMode,
+                    isDark: pageIsDark,
+                    inkColor: pageInk,
                   ),
                 ),
 
@@ -143,6 +163,7 @@ class QuranSinglePageWidget extends StatelessWidget {
   final TextStyle? ayahStyle;
   final bool isTajweed;
   final bool isDark;
+  final Color inkColor;
 
   const QuranSinglePageWidget({
     super.key,
@@ -156,6 +177,7 @@ class QuranSinglePageWidget extends StatelessWidget {
     this.basmallahBuilder,
     this.ayahStyle,
     required this.isDark,
+    required this.inkColor,
     this.isTajweed = true,
   });
 
@@ -192,12 +214,18 @@ class QuranSinglePageWidget extends StatelessWidget {
               // Display Surah Header if verses exist on this page
               if (page.ayahs.isNotEmpty)
                 surahHeaderBuilder?.call(context, page.ayahs[0].surahNumber) ??
-                    SurahHeaderWidget(suraNumber: page.ayahs[0].surahNumber),
+                    SurahHeaderWidget(
+                      suraNumber: page.ayahs[0].surahNumber,
+                      inkColor: inkColor,
+                    ),
 
               // Display Basmallah on page 2 (Al-Baqarah)
               if (page.pageNumber == 2 && page.ayahs.isNotEmpty)
                 basmallahBuilder?.call(context, page.ayahs[0].surahNumber) ??
-                    BasmallahWidget(page.ayahs[0].surahNumber),
+                    BasmallahWidget(
+                      page.ayahs[0].surahNumber,
+                      inkColor: inkColor,
+                    ),
 
               // Render the actual lines of the Quran text
               ...page.lines.map(

@@ -488,56 +488,14 @@ class _ChecklistScreenState extends State<ChecklistScreen> {
               child: Column(
                 children: List.generate(checklist.behaviors.length, (index) {
                   final behavior = checklist.behaviors[index];
-                  final percent = (behavior.value * 100).round();
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 16),
-                    child: Column(
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              '٪$percent',
-                              style: textTheme.labelLarge?.copyWith(
-                                color: Theme.of(context).colorScheme.secondary,
-                              ),
-                            ),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                Text(behavior.name, style: textTheme.bodyLarge),
-                                Text("يستحسن السؤال على هذه النسبة"),
-                              ],
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        SliderTheme(
-                          data: SliderThemeData(
-                            activeTrackColor: Theme.of(
-                              context,
-                            ).colorScheme.primaryContainer,
-                            inactiveTrackColor: Theme.of(
-                              context,
-                            ).colorScheme.surfaceContainerHighest,
-                            thumbColor: Theme.of(
-                              context,
-                            ).colorScheme.primaryContainer,
-                            trackHeight: 4,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 8,
-                            ),
-                            overlayShape: const RoundSliderOverlayShape(
-                              overlayRadius: 16,
-                            ),
-                          ),
-                          child: Slider(
-                            value: behavior.value,
-                            onChanged: (v) =>
-                                checklist.setBehaviorValue(index, v),
-                          ),
-                        ),
-                      ],
+                    child: _BehaviorSlider(
+                      key: ValueKey(behavior.name),
+                      name: behavior.name,
+                      value: behavior.value,
+                      onChanged: (value) =>
+                          checklist.setBehaviorValue(index, value),
                     ),
                   );
                 }),
@@ -719,6 +677,90 @@ class AyahContainer extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Keeps the drag local to this card and reports the value once, when the
+/// finger lifts. Writing the provider on every drag tick rebuilt the whole
+/// checklist screen and saved six preferences per frame.
+class _BehaviorSlider extends StatefulWidget {
+  final String name;
+  final double value;
+  final ValueChanged<double> onChanged;
+
+  const _BehaviorSlider({
+    super.key,
+    required this.name,
+    required this.value,
+    required this.onChanged,
+  });
+
+  @override
+  State<_BehaviorSlider> createState() => _BehaviorSliderState();
+}
+
+class _BehaviorSliderState extends State<_BehaviorSlider> {
+  late double _value = widget.value;
+  bool _isDragging = false;
+
+  @override
+  void didUpdateWidget(covariant _BehaviorSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Take a value that changed elsewhere, but never fight the finger.
+    if (!_isDragging && widget.value != oldWidget.value) {
+      _value = widget.value;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final percent = (_value * 100).round();
+
+    return Column(
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              '٪$percent',
+              style: textTheme.labelLarge?.copyWith(
+                color: Theme.of(context).colorScheme.secondary,
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(widget.name, style: textTheme.bodyLarge),
+                const Text("يستحسن السؤال على هذه النسبة"),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        SliderTheme(
+          data: SliderThemeData(
+            activeTrackColor: Theme.of(context).colorScheme.primaryContainer,
+            inactiveTrackColor: Theme.of(
+              context,
+            ).colorScheme.surfaceContainerHighest,
+            thumbColor: Theme.of(context).colorScheme.primaryContainer,
+            trackHeight: 4,
+            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+            overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+          ),
+          child: Slider(
+            value: _value.clamp(0.0, 1.0),
+            onChangeStart: (_) => _isDragging = true,
+            onChanged: (value) => setState(() => _value = value),
+            onChangeEnd: (value) {
+              _isDragging = false;
+              widget.onChanged(value);
+            },
+          ),
+        ),
+      ],
     );
   }
 }

@@ -42,7 +42,7 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     }
   }
 
-  final List<Widget> _screens = const [
+  static const List<Widget> _screens = [
     DashboardScreen(),
     ChecklistScreen(),
     AnalyticsScreen(),
@@ -50,6 +50,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     MushafScreen(),
     ProfileScreen(),
   ];
+
+  /// Tabs are built the first time they are opened. Without this the
+  /// IndexedStack builds all six screens (and every GlassCard in them) on the
+  /// first frame, which is most of the startup cost on a slow phone.
+  final Set<int> _openedTabs = {0};
 
   final List<_NavItem> _navItems = const [
     _NavItem(
@@ -86,9 +91,13 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final checklistProvider = context.watch<ChecklistProvider>();
+    // Only the selected tab is needed here, so a prayer toggle or a slider
+    // drag no longer rebuilds the whole shell.
+    final currentIndex = context.select<ChecklistProvider, int>(
+      (provider) => provider.currentTabIndex,
+    );
     final uiState = context.watch<UiStateProvider>();
-    final currentIndex = checklistProvider.currentTabIndex;
+    _openedTabs.add(currentIndex);
 
     // Determine if the app bar should be shown
     final showAppBar = currentIndex != 4;
@@ -123,7 +132,15 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
         ),
         scrollBehavior: const BottomBarScrollBehavior(hideOnScroll: true),
         showIcon: false,
-        body: IndexedStack(index: currentIndex, children: _screens),
+        body: IndexedStack(
+          index: currentIndex,
+          children: List<Widget>.generate(
+            _screens.length,
+            (index) => _openedTabs.contains(index)
+                ? _screens[index]
+                : const SizedBox.shrink(),
+          ),
+        ),
         child: AnimatedSlide(
           offset: uiState.showOverlays ? Offset.zero : const Offset(0, 1.5),
           duration: const Duration(milliseconds: 300),
@@ -163,11 +180,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                     final isActive = currentIndex == index;
                     return GestureDetector(
                       onTap: () {
+                        final provider = context.read<ChecklistProvider>();
                         if (index == 0 && currentIndex != index) {
-                          context.read<ChecklistProvider>().nextQuote();
+                          provider.nextQuote();
                         }
-                        checklistProvider.setScrollToSection("prayers");
-                        checklistProvider.setTabIndex(index);
+                        provider.setScrollToSection("prayers");
+                        provider.setTabIndex(index);
                       },
                       behavior: HitTestBehavior.opaque,
                       child: Padding(

@@ -3,7 +3,15 @@ import '../utils/quran_text_styles.dart';
 
 /// A widget that renders the Basmallah (Bismillah) with specific calligraphic styles.
 class BasmallahWidget extends StatelessWidget {
-  const BasmallahWidget(this.surahNumber, {super.key});
+  const BasmallahWidget(
+    this.surahNumber, {
+    super.key,
+    this.inkColor = const Color(0xFF1B1C1A),
+  });
+
+  /// Ink for the basmala. It sits on the mushaf page, so this comes from the
+  /// page surface, never from the app theme.
+  final Color inkColor;
 
   /// The index of the Surah used to determine the correct Basmallah glyph.
   final int surahNumber;
@@ -20,7 +28,7 @@ class BasmallahWidget extends StatelessWidget {
           // Utilizing the helper class for consistent Quranic typography
           style: QuranTextStyles.basmallahStyle(
             fontSize: 20,
-            color: Theme.of(context).textTheme.bodyLarge?.color,
+            color: inkColor,
           ),
         ),
       ),

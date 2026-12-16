@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +24,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
 
   final ScrollController _scrollController = ScrollController();
   final Map<int, GlobalKey> _itemKeys = {};
+  Timer? _saveDebounce;
 
   @override
   void initState() {
@@ -32,8 +34,21 @@ class _AthkarScreenState extends State<AthkarScreen> {
 
   @override
   void dispose() {
+    if (_saveDebounce?.isActive ?? false) {
+      _saveDebounce!.cancel();
+      // Flush the counts we already have; the provider sync needs a context
+      // that is about to go away, and it has been kept current on every tap.
+      _writeProgress();
+    }
     _scrollController.dispose();
     super.dispose();
+  }
+
+  /// Counting a zekr is a rapid tap gesture, so the writes are coalesced into
+  /// one per pause instead of three preference writes per tap.
+  void _scheduleSave() {
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(milliseconds: 400), _writeProgress);
   }
 
   Future<void> _loadAllAthkarAndProgress() async {
@@ -119,7 +134,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
     }
   }
 
-  Future<void> _saveProgress() async {
+  Future<void> _writeProgress() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final today = DateTime.now().toIso8601String().substring(0, 10);
@@ -131,8 +146,15 @@ class _AthkarScreenState extends State<AthkarScreen> {
 
       final messaCounts = _messaAthkar.map((e) => e['currentCount'] as int).toList();
       await prefs.setString('athkar_messa_progress_counts', json.encode(messaCounts));
+    } catch (e) {
+      debugPrint("Error saving progress: $e");
+    }
+  }
 
-      // Sync progress to the global ChecklistProvider
+  /// Keeps the checklist cards in step with the counter right away, without
+  /// touching the disk on every tap.
+  void _syncCompletion() {
+    try {
       if (mounted) {
         final provider = Provider.of<ChecklistProvider>(context, listen: false);
 
@@ -147,7 +169,7 @@ class _AthkarScreenState extends State<AthkarScreen> {
         provider.setAthkarCompleted(1, isMessaCompleted);
       }
     } catch (e) {
-      debugPrint("Error saving progress: $e");
+      debugPrint("Error syncing athkar completion: $e");
     }
   }
 
@@ -166,7 +188,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
         HapticFeedback.lightImpact();
       }
 
-      _saveProgress();
+      _syncCompletion();
+      _scheduleSave();
     }
   }
 
@@ -176,7 +199,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
         item['currentCount'] = 0;
       });
       HapticFeedback.selectionClick();
-      _saveProgress();
+      _syncCompletion();
+      _scheduleSave();
     }
   }
 
@@ -213,7 +237,8 @@ class _AthkarScreenState extends State<AthkarScreen> {
                   }
                 });
                 HapticFeedback.mediumImpact();
-                _saveProgress();
+                _syncCompletion();
+                _scheduleSave();
               },
               child: Text(
                 'إعادة تعيين',
